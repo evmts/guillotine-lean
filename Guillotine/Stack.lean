@@ -1,0 +1,85 @@
+import Guillotine.U256
+
+namespace Guillotine
+
+/-- EVM stack as unboxed 64-bit limbs. Word `i` occupies offsets `4*(i+1)` to
+    `4*(i+1)+3`, least significant limb first. Offsets 0 to 3 are scratch, so the
+    dispatch loop can spill or reload its cached top word without testing for an
+    empty stack. `data` always has room for the slot at index `size`. -/
+structure Stack where
+  data : FloatArray
+  size : Nat
+
+namespace Stack
+
+def empty : Stack := ⟨FloatArray.empty, 0⟩
+
+instance : Inhabited Stack := ⟨empty⟩
+
+@[noinline] def grow (d : FloatArray) (need : Nat) : FloatArray := Id.run do
+  let mut d := d
+  for _ in [d.size:max (need + 28) (2 * d.size)] do d := d.push (Float.ofBits 0)
+  return d
+
+@[inline] def ensure (d : FloatArray) (need : UInt64) : FloatArray :=
+  if d.usize.toUInt64 < need then grow d need.toNat else d
+
+@[inline] def rd (d : @& FloatArray) (i : UInt64) : UInt64 :=
+  let j := i.toUSize
+  if h : j < d.usize then (d.uget j (lt_of_lt_toUSize h)).toBits else 0
+
+@[inline] def wr (d : FloatArray) (i v : UInt64) : FloatArray :=
+  let j := i.toUSize
+  if h : j < d.usize then d.uset j (Float.ofBits v) (lt_of_lt_toUSize h) else d
+
+theorem size_uset (d : FloatArray) (i : USize) (v : Float) (h : i.toNat < d.size) :
+    (d.uset i v h).size = d.size := by
+  cases d
+  exact Array.size_uset _
+
+/-- Four limbs behind one range check. Out-of-range reads return zero. -/
+@[inline] def readWord (d : @& FloatArray) (off : UInt64) : U256 :=
+  let o := off.toUSize
+  if h : o < 0x80000000 ∧ o + USize.ofNat 4 ≤ d.usize then
+    ⟨(d.uget (o + USize.ofNat 0) (window_lt (by decide) h.1 h.2 0 (by decide))).toBits,
+     (d.uget (o + USize.ofNat 1) (window_lt (by decide) h.1 h.2 1 (by decide))).toBits,
+     (d.uget (o + USize.ofNat 2) (window_lt (by decide) h.1 h.2 2 (by decide))).toBits,
+     (d.uget (o + USize.ofNat 3) (window_lt (by decide) h.1 h.2 3 (by decide))).toBits⟩
+  else 0
+
+/-- Four in-place limb writes behind one range check. Out-of-range writes are dropped. -/
+@[inline] def writeWord (d : FloatArray) (off : UInt64) (w : U256) : FloatArray :=
+  let o := off.toUSize
+  if h : o < 0x80000000 ∧ o + USize.ofNat 4 ≤ d.usize then
+    have p0 := window_lt (n := d.size) (by decide) h.1 h.2 0 (by decide)
+    have p1 := window_lt (n := d.size) (by decide) h.1 h.2 1 (by decide)
+    have p2 := window_lt (n := d.size) (by decide) h.1 h.2 2 (by decide)
+    have p3 := window_lt (n := d.size) (by decide) h.1 h.2 3 (by decide)
+    let d1 := d.uset (o + USize.ofNat 0) (Float.ofBits w.l0) p0
+    let d2 := d1.uset (o + USize.ofNat 1) (Float.ofBits w.l1) (by rw [size_uset]; exact p1)
+    let d3 := d2.uset (o + USize.ofNat 2) (Float.ofBits w.l2) (by rw [size_uset, size_uset]; exact p2)
+    d3.uset (o + USize.ofNat 3) (Float.ofBits w.l3) (by rw [size_uset, size_uset, size_uset]; exact p3)
+  else d
+
+/-- Word `i` counted from the bottom. Absent words read as zero. -/
+def get (s : Stack) (i : Nat) : U256 :=
+  if i < s.size then readWord s.data (4*(i.toUInt64+1)) else 0
+
+def push (s : Stack) (w : U256) : Stack :=
+  let off := 4*(s.size.toUInt64+1)
+  ⟨writeWord (ensure s.data (off+8)) off w, s.size+1⟩
+
+def set (s : Stack) (i : Nat) (w : U256) : Stack :=
+  if i < s.size then ⟨writeWord s.data (4*(i.toUInt64+1)) w, s.size⟩ else s
+
+/-- Dropping words only lowers the size. The slab is retained. -/
+def shrink (s : Stack) (n : Nat) : Stack := ⟨s.data, min n s.size⟩
+
+def toArray (s : Stack) : Array U256 := (Array.range s.size).map s.get
+
+theorem size_push (s : Stack) (w : U256) : (s.push w).size = s.size + 1 := rfl
+
+theorem size_shrink_le (s : Stack) (n : Nat) : (s.shrink n).size ≤ n := Nat.min_le_left _ _
+
+end Stack
+end Guillotine

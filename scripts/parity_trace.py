@@ -56,7 +56,7 @@ def main():
             assert (p["tier0_ops"], p["tier1_ops"]) == ((0, 8) if warm else (8, 0)), p
             assert dict(p["top_opcodes"]) == Counter(names)
             assert dict(p["top_trigrams"]) == Counter(",".join(names[i:i+3]) for i in range(6))
-            assert dict(p["top_fusions"]) == ({"PUSH1_ADD": 1} if warm else {})
+            assert dict(p["top_fusions"]) == ({"PUSH_BINOP": 1} if warm else {})
         # STATICCALL -> child STATICCALL -> identity precompile.
         fixture["accounts"] = [account(0x20, "0x5f5f5f5f604061fffffa00"),
                                account(0x40, "0x5f5f5f5f6004611000fa00")]

@@ -1,4 +1,5 @@
 import GuillotineSpec.Bytecode
+import Guillotine.Unchecked
 
 namespace Guillotine
 open GuillotineSpec
@@ -53,8 +54,100 @@ private theorem clearWindow_spec {code : Bytes} {dest n : Nat}
     · simpa [e] using ok.1
     · exact ih ok.2 (by omega)
 
+/-- Arrays and offsets below this bound index with machine words. A named
+    constant is initialised once. An inline literal this large is rebuilt per use. -/
+def limit32 : Nat := 4294967296
+
+private theorem byteAtU_toNat (a : ByteArray) (j : USize) (hs : a.size < 4294967296) :
+    (byteAtU a j).toNat = Bytes.getZ a j.toNat := by
+  have us : a.usize.toNat = a.size :=
+    USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le hs USize.le_size)
+  unfold byteAtU Bytes.getZ
+  by_cases h : j < a.usize
+  · have hn : j.toNat < a.size := lt_of_lt_toUSize h
+    rw [dif_pos h, dif_pos hn]
+    first | rfl | (cases a; rfl)
+  · have hn : ¬ j.toNat < a.size := by
+      intro lt
+      exact h (USize.lt_iff_toNat_lt.mpr (by omega))
+    rw [dif_neg h, dif_neg hn]
+    rfl
+
+/-- The same window test on machine words: `thr` is the smallest opcode whose
+    immediate data would reach the target from the byte at index `i`. -/
+private def windowLoop (code : @& ByteArray) : Nat → USize → UInt8 → Bool
+  | 0, _, _ => true
+  | n+1, i, thr =>
+    if thr ≤ byteAtU code i ∧ byteAtU code i ≤ 0x7f then false
+    else windowLoop code n (i+1) (thr-1)
+
+private theorem windowLoop_spec {code : Bytes} {dest : Nat} (hs : code.size < 4294967296)
+    (hd : dest < 4294967296) :
+    ∀ (n : Nat) (i : USize) (thr : UInt8), n ≤ 32 → n ≤ dest → i.toNat = dest - n →
+      thr.toNat = 0x5f + n → windowLoop code n i thr = true →
+      ∀ j, j < n → Bytecode.pushSize (Bytes.getZ code (dest-(j+1))) ≤ j := by
+  intro n
+  induction n with
+  | zero =>
+    intro _ _ _ _ _ _ _ j hj
+    omega
+  | succ n ih =>
+    intro i thr hn hle hi ht ok j hj
+    unfold windowLoop at ok
+    split at ok
+    · cases ok
+    · rename_i no
+      have big : 4294967296 ≤ 2 ^ System.Platform.numBits := USize.le_size
+      by_cases last : j = n
+      · subst last
+        have byte := byteAtU_toNat code i hs
+        rw [hi] at byte
+        rw [← byte]
+        have e7 : (0x7f : UInt8).toNat = 127 := rfl
+        have cmp : ¬(thr.toNat ≤ (byteAtU code i).toNat ∧
+            (byteAtU code i).toNat ≤ (0x7f : UInt8).toNat) :=
+          fun c => no ⟨UInt8.le_iff_toNat_le.mpr c.1, UInt8.le_iff_toNat_le.mpr c.2⟩
+        rw [e7] at cmp
+        unfold Bytecode.pushSize
+        split <;> omega
+      · have step : (i + 1).toNat = dest - n := by
+          have a := USize.toNat_add i 1
+          have o1 : (1 : USize).toNat = 1 := USize.toNat_ofNat_of_lt_32 (by decide)
+          rw [o1, Nat.mod_eq_of_lt (by omega)] at a
+          omega
+        have tstep : (thr - 1).toNat = 0x5f + n := by
+          have o1 : (1 : UInt8).toNat = 1 := rfl
+          have one : (1 : UInt8) ≤ thr := UInt8.le_iff_toNat_le.mpr (by omega)
+          have := UInt8.toNat_sub_of_le thr 1 one
+          omega
+        exact ih (i+1) (thr-1) (by omega) (by omega) step tstep ok j (by omega)
+
+/-- Machine-word window for targets with 32 preceding bytes in code below 4 GiB. -/
+def fastWindow (code : Bytes) (dest : Nat) : Bool :=
+  if 32 ≤ dest ∧ dest < limit32 ∧ code.size < limit32 then
+    windowLoop code 32 (USize.ofNat (dest-32)) 0x7f
+  else false
+
+/-- No PUSH in the preceding 32 bytes reaches `q`. -/
+def clearAt (code : Bytes) (q : Nat) : Bool :=
+  fastWindow code q || clearWindow code q (min q 32)
+
+private theorem clearAt_spec {code : Bytes} {q : Nat} (ok : clearAt code q = true) {i : Nat}
+    (h : i < min q 32) : Bytecode.pushSize (Bytes.getZ code (q-(i+1))) ≤ i := by
+  simp only [clearAt, Bool.or_eq_true] at ok
+  rcases ok with fast | slow
+  · unfold fastWindow at fast
+    split at fast
+    · rename_i c
+      have e : limit32 = 4294967296 := rfl
+      have start : (USize.ofNat (q-32)).toNat = q - 32 :=
+        USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by omega) USize.le_size)
+      exact windowLoop_spec c.2.2 c.2.1 32 _ 0x7f (by omega) c.1 start rfl fast i (by omega)
+    · cases fast
+  · exact clearWindow_spec slow h
+
 private theorem scan_clear {code : Bytes} {dest : Nat}
-    (win : clearWindow code dest (min dest 32) = true) (bound : dest < code.size)
+    (win : clearAt code dest = true) (bound : dest < code.size)
     (byte : Bytes.getZ code dest = 0x5b) (fuel pc : Nat) (prior : pc ≤ dest)
     (enough : dest-pc < fuel) : scanTo code dest fuel pc = true := by
   induction fuel generalizing pc with
@@ -74,57 +167,208 @@ private theorem scan_clear {code : Bytes} {dest : Nat}
       have nextFits : pc+1+Bytecode.pushSize (Bytes.getZ code pc) ≤ dest := by
         by_cases far : dest-pc > 32
         · omega
-        · have near := clearWindow_spec win (i := dest-pc-1) (by omega)
+        · have near := clearAt_spec win (i := dest-pc-1) (by omega)
           rw [show dest-(dest-pc-1+1) = pc by omega] at near
           omega
       exact ih _ nextFits (by omega)
 
-/-- Cold frames do no scanning until a taken jump targets a 0x5b byte. -/
+/-- A clear window places `q` on the decoder's path from any earlier boundary. -/
+private theorem boundary_of_clear {code : Bytes} {q : Nat}
+    (win : clearAt code q = true) (bound : q < code.size)
+    (fuel pc : Nat) (start : Boundary code pc) (prior : pc ≤ q) (enough : q-pc < fuel) :
+    Boundary code q := by
+  induction fuel generalizing pc with
+  | zero => omega
+  | succ fuel ih =>
+    by_cases same : pc = q
+    · subst same
+      exact start
+    · have fits : pc < code.size := by omega
+      have width : Bytecode.pushSize (Bytes.getZ code pc) ≤ 32 := by
+        unfold Bytecode.pushSize
+        split <;> omega
+      have nextFits : pc+1+Bytecode.pushSize (Bytes.getZ code pc) ≤ q := by
+        by_cases far : q-pc > 32
+        · omega
+        · have near := clearAt_spec win (i := q-pc-1) (by omega)
+          rw [show q-(q-pc-1+1) = pc by omega] at near
+          omega
+      exact ih _ (.next start fits) nextFits (by omega)
+
+/-- Nearest offset at or below `q` whose window is clear, trying `fuel` offsets.
+    Immediate bytes that resemble PUSH opcodes defeat the window at the target
+    itself. A short backward search still finds a proven boundary nearby. -/
+def anchor (code : Bytes) : Nat → Nat → Option Nat
+  | 0, _ => none
+  | fuel+1, q =>
+    if clearAt code q then some q
+    else if q == 0 then none
+    else anchor code fuel (q-1)
+
+private theorem anchor_sound {code : Bytes} {fuel q r : Nat} (h : anchor code fuel q = some r)
+    (bound : q < code.size) : Boundary code r ∧ r ≤ q := by
+  induction fuel generalizing q with
+  | zero => simp [anchor] at h
+  | succ fuel ih =>
+    unfold anchor at h
+    split at h
+    · rename_i win
+      have eq : q = r := Option.some.inj h
+      subst eq
+      exact ⟨boundary_of_clear win bound (q+1) 0 .start (by omega) (by omega), Nat.le_refl _⟩
+    · split at h
+      · cases h
+      · have found := ih h (by omega)
+        exact ⟨found.1, by omega⟩
+
+/-- Cold frames do no scanning until a taken jump targets a 0x5b byte. The
+    proof is local: a clear window at the target, or a decode from a nearby
+    anchor. Only when both fail does the decoder start from offset zero. -/
 def lazyDest (code : Bytes) (dest : Nat) : Bool :=
   Bytes.getZ code dest == 0x5b &&
-    (clearWindow code dest (min dest 32) || scanTo code dest (dest+1) 0)
+    (clearAt code dest ||
+      (match anchor code 96 (dest-1) with
+        | some q => scanTo code dest (dest-q+1) q
+        | none => false) ||
+      scanTo code dest (dest+1) 0)
 
 theorem lazyDest_sound {code : Bytes} {dest : Nat} (ok : lazyDest code dest = true) :
     Boundary code dest ∧ dest < code.size ∧ Bytes.getZ code dest = 0x5b := by
   simp only [lazyDest, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at ok
-  obtain ⟨byte, fast | slow⟩ := ok
+  obtain ⟨byte, (fast | near) | slow⟩ := ok
   · have bound : dest < code.size := by
       by_cases h : dest < code.size
       · exact h
       · simp [Bytes.getZ, h] at byte
     exact scanTo_sound .start (scan_clear fast bound byte (dest+1) 0 (by omega) (by omega))
+  · have bound : dest < code.size := by
+      by_cases h : dest < code.size
+      · exact h
+      · simp [Bytes.getZ, h] at byte
+    split at near
+    · rename_i q found
+      exact scanTo_sound (anchor_sound found (by omega)).1 near
+    · cases near
   · exact scanTo_sound .start slow
 
-/-- Low byte of a schedule entry is the opcode. Bit 8 marks a valid instruction
-    start. Bits 16..31 identify a fused handler, bits 32..39 its immediate. -/
-def compileSchedule (fork : Fork) (code : Bytes) : Array UInt64 := Id.run do
-  let mut items := Array.replicate code.size (0 : UInt64)
-  let mut pc := 0
-  while pc < code.size do
-    let op := Bytes.getZ code pc
-    let next := pc + 1 + Bytecode.pushSize op
-    let second := Bytes.getZ code next
-    let fusion := if op == 0x60 && next < code.size && Bytecode.isDefined fork second &&
-      [0x01, 0x02, 0x03, 0x16, 0x17, 0x18, 0x56].contains second then second
-      else if op == 0x51 && second == 0x60 && Bytes.getZ code (pc+2) >= 192 &&
-          Bytes.getZ code (pc+3) == 0x1d && fork.atLeast .constantinople then 0x100
-      else if op == 0x80 && second == 0x91 && Bytes.getZ code (pc+2) == 0x01 then 0x101
-      else if op == 0x80 && second == 0x91 && Bytes.getZ code (pc+2) == 0x02 then 0x102
-      else if op >= 0x80 && op <= 0x8f && second == 0x01 && Bytes.getZ code (pc+2) == 0x51 then 0x103
-      else if op == 0x50 && next < code.size && second == 0x50 then 0x50 else 0
-    let imm := if fusion == 0x100 then Bytes.getZ code (pc+2) else if fusion == 0x103 then op-0x80
-               else if op == 0x60 then Bytes.getZ code (pc + 1) else 0
-    items := items.set! pc ((op + 256 + fusion * 65536 + imm * 4294967296).toUInt64)
-    pc := next
-  return items
-/-- Count basic blocks in an already decoded schedule for the instrumented pass. -/
-def countBlocks (schedule : Array UInt64) : Nat := Id.run do
-  let mut start := true
-  let mut count := 0
-  for entry in schedule do
-    if entry != 0 then
-      let op := entry &&& 255
-      if start || op == 0x5b then count := count + 1
-      start := [0x00, 0x56, 0x57, 0xf3, 0xfd, 0xfe, 0xff].contains op
-  return count
+/-! ### Tag table
+
+One byte per code byte. At a JUMPDEST byte: bit 7 records a proven destination,
+bit 6 records that the region starting there is compiled (or that no compilation
+is wanted), and bits 0 and 1 count arrivals. At any other instruction start the
+byte is a fusion identifier, or zero. PUSH data bytes are never written. -/
+
+/-- Hot-path flag word: bit 0 shifts (Constantinople), bit 1 PUSH0 (Shanghai),
+    bit 2 CLZ (Osaka), bit 3 EIP-160 EXP price, bit 7 MCOPY (Cancun). Bits 4 and 5 hold the tier
+    (0 lazy without fusion, 1 adaptive, 2 whole-code). Bit 6 marks a complete table. -/
+def forkFlags (f : Fork) : UInt64 :=
+  (if f.atLeast .constantinople then 1 else 0) ||| (if f.atLeast .shanghai then 2 else 0) |||
+  (if f.atLeast .osaka then 4 else 0) ||| (if f.atLeast .spuriousDragon then 8 else 0) |||
+  (if f.atLeast .cancun then 128 else 0)
+
+@[inline] private def binFusable (shifts : Bool) (op : UInt8) : Bool :=
+  op == 0x01 || op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x10 ||
+  op == 0x11 || op == 0x14 || op == 0x16 || op == 0x17 || op == 0x18 ||
+  (shifts && (op == 0x1b || op == 0x1c || op == 0x1d))
+
+private def allOnes (code : @& ByteArray) (off : Nat) : Nat → Bool
+  | 0 => true
+  | n+1 => code.get! (off+n) == 0xff && allOnes code off n
+
+/-- Fusion identifier for the instruction sequence starting at `pc`, or zero.
+    Bytes past the end read as STOP, so no pattern extends beyond the code. -/
+def fusionAt (shifts : Bool) (code : @& ByteArray) (pc : Nat) : UInt8 :=
+  let op := code.get! pc
+  let b := code.get! (pc+1)
+  let c := code.get! (pc+2)
+  if 0x60 ≤ op && op ≤ 0x67 then
+    let k := (op - 0x5f).toNat
+    let nxt := code.get! (pc+1+k)
+    if nxt == 0x56 then (if k ≤ 4 then 2 else 0)
+    else if nxt == 0x57 then (if k ≤ 4 then 3 else 0)
+    else if nxt == 0x51 then (if k ≤ 2 then 13 else 0)
+    else if nxt == 0x52 then (if k ≤ 2 then 14 else 0)
+    else if binFusable shifts nxt then 1 else 0
+  else if op == 0x73 then
+    if code.get! (pc+21) == 0x16 && allOnes code (pc+1) 20 then 12 else 0
+  else if op == 0x15 then
+    if 0x60 ≤ b && b ≤ 0x63 && code.get! (pc+2+(b-0x5f).toNat) == 0x57 then 4 else 0
+  else if 0x80 ≤ op && op ≤ 0x8f then
+    if op == 0x80 && b == 0x91 && c == 0x01 then 5
+    else if op == 0x80 && b == 0x91 && c == 0x02 then 6
+    else if b == 0x01 && c == 0x51 then 8
+    else if 0x80 ≤ b && b ≤ 0x8f && (c == 0x10 || c == 0x11 || c == 0x14) then 9
+    else 0
+  else if op == 0x51 then
+    if shifts && b == 0x60 && c ≥ 192 && code.get! (pc+3) == 0x1d then 7 else 0
+  else if op == 0x50 then (if b == 0x50 then 10 else 0)
+  else if op == 0x90 then (if b == 0x50 then 11 else 0)
+  else 0
+
+/-- Logical opcodes covered by one fused dispatch. -/
+def fusionOps (tag : UInt8) : Nat :=
+  if tag == 4 || (5 ≤ tag && tag ≤ 9) then 3 else 2
+
+def fusionName : UInt8 → String
+  | 1 => "PUSH_BINOP" | 2 => "PUSH_JUMP" | 3 => "PUSH_JUMPI" | 4 => "ISZERO_PUSH_JUMPI"
+  | 5 => "DUP1_SWAP2_ADD" | 6 => "DUP1_SWAP2_MUL" | 7 => "MLOAD_PUSH_SAR" | 8 => "DUP_ADD_MLOAD"
+  | 9 => "DUP_DUP_CMP" | 10 => "POP_POP" | 11 => "SWAP1_POP" | 12 => "AND_MASK160"
+  | 13 => "PUSH_MLOAD" | 14 => "PUSH_MSTORE" | _ => ""
+
+/-- Decode forward from an instruction boundary, writing fusion identifiers and
+    marking every JUMPDEST passed as proven and compiled. A region ends at an
+    unconditional exit or at a JUMPDEST that already heads a compiled region.
+    With `all` the walk covers the whole code. Returns the JUMPDEST count. -/
+def compileFrom (shifts all : Bool) (code : @& ByteArray) :
+    Nat → ByteArray → Nat → Bool → Nat → ByteArray × Nat
+  | 0, tags, _, _, blocks => (tags, blocks)
+  | fuel+1, tags, pc, first, blocks =>
+    if pc ≥ code.size then (tags, blocks)
+    else
+      let op := code.get! pc
+      if op == 0x5b then
+        let t := tags.get! pc
+        if !first && !all && t &&& 0x40 != 0 then (tags, blocks)
+        else compileFrom shifts all code fuel (tags.set! pc (t ||| 0xC0)) (pc+1) false (blocks+1)
+      else
+        let f := fusionAt shifts code pc
+        let tags := if f == 0 then tags else tags.set! pc f
+        if !all && (op == 0x00 || op == 0x56 || op == 0xf3 || op == 0xfd || op == 0xfe || op == 0xff) then
+          (tags, blocks)
+        else
+          let width := if 0x60 ≤ op && op ≤ 0x7f then (op - 0x5f).toNat else 0
+          compileFrom shifts all code fuel tags (pc + 1 + width) false blocks
+
+/-- Complete table for warm caches and forced Tier 1. -/
+def compileAll (shifts : Bool) (code : ByteArray) : ByteArray × Nat :=
+  let (tags, blocks) := compileFrom shifts true code (code.size + 1) (Bytes.zeros code.size) 0 true 0
+  (tags, blocks + 1)
+
+structure Arrival where
+  tags : ByteArray
+  ok : Bool
+  /-- A local proof ran for this destination. -/
+  proved : Bool
+  /-- JUMPDEST-headed blocks compiled by this arrival. -/
+  blocks : Nat
+  deriving Inhabited
+
+/-- Taken-jump bookkeeping off the fast path. Validates the destination, records
+    the proof, counts the arrival and compiles the region on its third visit in
+    adaptive mode. A complete table never needs a proof. -/
+@[noinline] def arrive (fl : UInt64) (code : @& ByteArray) (tags : ByteArray) (dest : Nat) : Arrival :=
+  if dest ≥ code.size || code.get! dest != 0x5b then ⟨tags, false, false, 0⟩ else
+  let tags := if tags.size == code.size then tags else Bytes.zeros code.size
+  let t := tags.get! dest
+  let known := t &&& 0x80 != 0
+  if !known && (fl &&& 64 != 0 || !lazyDest code dest) then ⟨tags, false, false, 0⟩ else
+  if t &&& 0x40 != 0 then ⟨tags, true, !known, 0⟩ else
+  if (fl >>> 4) &&& 3 == 1 then
+    let visits := (t &&& 3) + 1
+    if visits ≥ 3 then
+      let (tags, blocks) := compileFrom (fl &&& 1 != 0) false code (code.size + 1) tags dest true 0
+      ⟨tags, true, !known, blocks⟩
+    else ⟨tags.set! dest (0x80 ||| visits), true, !known, 0⟩
+  else ⟨tags.set! dest 0xC0, true, !known, 0⟩
+
 end Guillotine

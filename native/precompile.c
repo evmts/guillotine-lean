@@ -375,6 +375,9 @@ LEAN_EXPORT lean_obj_res guillotine_precompile(uint32_t id,
   switch (id) {
   case 1:
     return recover(buf);
+  case 2:
+    SHA256(p, n, out);
+    return OUT(out, 32);
   case 6:
   case 7:
   case 8:

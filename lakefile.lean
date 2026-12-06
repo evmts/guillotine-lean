@@ -2,7 +2,7 @@ import Lake
 open Lake DSL
 
 package guillotine where
-  moreLeancArgs := #["-O3", "-march=x86-64-v3"]
+  moreLeancArgs := #["-O3", "-march=x86-64-v3", "-fno-slp-vectorize", "-Wno-ignored-attributes", "-include", (__dir__ / "native" / "float_bits.h").toString]
   moreLinkArgs := #["-L/opt/evm-deps/lib", "-lckzg", "-lblst", "-lsecp256k1",
     "-lmcl", "-lcrypto", "-lgmp", "/usr/lib/x86_64-linux-gnu/libstdc++.so.6", "-lpthread", "-lm"]
 

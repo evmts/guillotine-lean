@@ -1,4 +1,5 @@
 import Std
+import Guillotine.Unchecked
 
 namespace Guillotine
 
@@ -33,6 +34,9 @@ instance (n : Nat) : OfNat U256 n := ⟨ofNat n⟩
 @[inline] def ult (x y : U256) : Bool :=
   if x.l3 != y.l3 then x.l3 < y.l3 else if x.l2 != y.l2 then x.l2 < y.l2
   else if x.l1 != y.l1 then x.l1 < y.l1 else x.l0 < y.l0
+
+@[inline] def eq (x y : U256) : Bool :=
+  x.l0 == y.l0 && x.l1 == y.l1 && x.l2 == y.l2 && x.l3 == y.l3
 
 @[inline] def ofBool (b : Bool) : U256 := small (if b then 1 else 0)
 
@@ -81,7 +85,18 @@ instance (n : Nat) : OfNat U256 n := ⟨ofNat n⟩
   let l2 := p2 + (mulHigh x.l1 a + bit (l1 < p1))
   ⟨x.l0 * a, l1, l2, x.l3 * a + mulHigh x.l2 a + bit (l2 < p2)⟩
 
-def mul (x y : U256) : U256 :=
+/-- Full four-limb product without case analysis on operand width. -/
+@[inline] def mulWide (x y : U256) : U256 :=
+  let r0 := mulLimb x y.l0
+  let r1 := mulLimb ⟨0, x.l0, x.l1, x.l2⟩ y.l1
+  let r2 := mulLimb ⟨0, 0, x.l0, x.l1⟩ y.l2
+  add (add r0 r1) (add r2 ⟨0, 0, 0, x.l0 * y.l3⟩)
+
+/-- Low and high halves of a 64 × 64 product. -/
+@[inline] def mulLo (a b : UInt64) : UInt64 := a * b
+@[inline] def mulHi (a b : UInt64) : UInt64 := mulHigh a b
+
+@[inline] def mul (x y : U256) : U256 :=
   if x.fits64 && y.fits64 then ⟨x.l0 * y.l0, mulHigh x.l0 y.l0, 0, 0⟩
   else if y.fits64 then mulLimb x y.l0
   else if x.fits64 then mulLimb y x.l0
@@ -91,36 +106,67 @@ def mul (x y : U256) : U256 :=
     let r2 := mulLimb ⟨0, 0, x.l0, x.l1⟩ y.l2
     add (add r0 r1) (add r2 ⟨0, 0, 0, x.l0 * y.l3⟩)
 
+/- Shifts select every result limb with scalar conditionals. A structure never
+   flows through a branch, so inlined callers keep all four limbs in registers. -/
+
+@[inline] private def sel4 (w a b c d : UInt64) : UInt64 :=
+  if w == 0 then a else if w == 1 then b else if w == 2 then c else d
+
 @[inline] private def left (x : U256) (k : UInt64) : U256 :=
   let t := k &&& 63
   let w := k >>> 6
-  let a := if w == 0 then x else if w == 1 then ⟨0, x.l0, x.l1, x.l2⟩
-           else if w == 2 then ⟨0, 0, x.l0, x.l1⟩ else ⟨0, 0, 0, x.l0⟩
-  if t == 0 then a else
-    ⟨a.l0 <<< t, (a.l1 <<< t) ||| (a.l0 >>> (64-t)), (a.l2 <<< t) ||| (a.l1 >>> (64-t)),
-      (a.l3 <<< t) ||| (a.l2 >>> (64-t))⟩
+  let a0 := sel4 w x.l0 0 0 0
+  let a1 := sel4 w x.l1 x.l0 0 0
+  let a2 := sel4 w x.l2 x.l1 x.l0 0
+  let a3 := sel4 w x.l3 x.l2 x.l1 x.l0
+  let u := 64 - t
+  ⟨a0 <<< t,
+   if t == 0 then a1 else (a1 <<< t) ||| (a0 >>> u),
+   if t == 0 then a2 else (a2 <<< t) ||| (a1 >>> u),
+   if t == 0 then a3 else (a3 <<< t) ||| (a2 >>> u)⟩
 
 @[inline] private def right (x : U256) (k : UInt64) : U256 :=
   let t := k &&& 63
   let w := k >>> 6
-  let a := if w == 0 then x else if w == 1 then ⟨x.l1, x.l2, x.l3, 0⟩
-           else if w == 2 then ⟨x.l2, x.l3, 0, 0⟩ else ⟨x.l3, 0, 0, 0⟩
-  if t == 0 then a else
-    ⟨(a.l0 >>> t) ||| (a.l1 <<< (64-t)), (a.l1 >>> t) ||| (a.l2 <<< (64-t)),
-      (a.l2 >>> t) ||| (a.l3 <<< (64-t)), a.l3 >>> t⟩
+  let a0 := sel4 w x.l0 x.l1 x.l2 x.l3
+  let a1 := sel4 w x.l1 x.l2 x.l3 0
+  let a2 := sel4 w x.l2 x.l3 0 0
+  let a3 := sel4 w x.l3 0 0 0
+  let u := 64 - t
+  ⟨if t == 0 then a0 else (a0 >>> t) ||| (a1 <<< u),
+   if t == 0 then a1 else (a1 >>> t) ||| (a2 <<< u),
+   if t == 0 then a2 else (a2 >>> t) ||| (a3 <<< u),
+   a3 >>> t⟩
 
-@[inline] def shl (s x : U256) : U256 := if s.fits64 && s.l0 < 256 then left x s.l0 else 0
-@[inline] def shr (s x : U256) : U256 := if s.fits64 && s.l0 < 256 then right x s.l0 else 0
-@[inline] def sar (s x : U256) : U256 := if x.isNeg then (shr s x.bnot).bnot else shr s x
+@[inline] private def inRange (s : U256) (bound : UInt64) : Bool := s.fits64 && s.l0 < bound
+
+@[inline] private def keep (c : Bool) (v : UInt64) : UInt64 := if c then v else 0
+
+@[inline] def shl (s x : U256) : U256 :=
+  let ok := inRange s 256
+  let r := left x (s.l0 &&& 255)
+  ⟨keep ok r.l0, keep ok r.l1, keep ok r.l2, keep ok r.l3⟩
+
+@[inline] def shr (s x : U256) : U256 :=
+  let ok := inRange s 256
+  let r := right x (s.l0 &&& 255)
+  ⟨keep ok r.l0, keep ok r.l1, keep ok r.l2, keep ok r.l3⟩
+
+/-- Arithmetic shift as a logical shift of the complement for negative words. -/
+@[inline] def sar (s x : U256) : U256 :=
+  let m : UInt64 := if x.isNeg then ~~~0 else 0
+  let r := shr s ⟨x.l0 ^^^ m, x.l1 ^^^ m, x.l2 ^^^ m, x.l3 ^^^ m⟩
+  ⟨r.l0 ^^^ m, r.l1 ^^^ m, r.l2 ^^^ m, r.l3 ^^^ m⟩
 
 @[inline] def byte (i x : U256) : U256 :=
-  if i.fits64 && i.l0 < 32 then small ((right x ((31-i.l0)*8)).l0 &&& 255) else 0
+  let ok := inRange i 32
+  small (keep ok ((right x ((31 - (i.l0 &&& 31)) * 8)).l0 &&& 255))
 
 @[inline] def signextend (i x : U256) : U256 :=
-  if i.fits64 && i.l0 < 31 then
-    let shift := (31-i.l0)*8
-    sar (small shift) (left x shift)
-  else x
+  let ok := inRange i 31
+  let shift := (31 - (i.l0 &&& 31)) * 8
+  let r := sar (small shift) (left x shift)
+  ⟨if ok then r.l0 else x.l0, if ok then r.l1 else x.l1, if ok then r.l2 else x.l2, if ok then r.l3 else x.l3⟩
 
 @[inline] def clz64 (x : U256) : UInt64 :=
   if x.l3 != 0 then 63 - x.l3.log2 else if x.l2 != 0 then 127 - x.l2.log2

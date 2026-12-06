@@ -6,9 +6,13 @@ open Guillotine
 namespace GuillotineSpec
 namespace Evm
 
-@[inline] def validDest (fr : Frame) (dest : Nat) : Bool :=
-  if !fr.schedule.isEmpty then (fr.schedule.getD dest 0 &&& 511) == 347
-  else fr.lastDest == some dest || lazyDest fr.code dest
+/-- A taken jump in the reference handlers shares the batched loop's bookkeeping. -/
+@[inline] def jumpTo (ctx : Ctx) (fr : Frame) (st : State) (cost dest : Nat) (rest : Stack) : Step :=
+  let r := arrive (fr.flags ctx.flags) fr.code fr.tags dest
+  if !r.ok then failWith st "invalid jump"
+  else
+    let hot := fr.analyzed || (ctx.tier == .adaptive && r.tags.get! dest &&& 0x40 != 0)
+    .next { fr with gas := fr.gas - cost, stack := rest, pc := dest, tags := r.tags, hot } st
 
 /-- Instructions other than the pure word operations. -/
 def stepOther (ctx : Ctx) (fr : Frame) (st : State) (op : Nat) : Step :=
@@ -166,9 +170,8 @@ def stepOther (ctx : Ctx) (fr : Frame) (st : State) (op : Nat) : Step :=
     else
       let slot := fr.arg 0
       let rest := fr.drop 1
-      let cold := Gas.hasAccessLists f && !st.isWarmSlot self slot
-      let st1 := if Gas.hasAccessLists f then st.warmSlot self slot else st
-      pushResult fr st1 (Gas.sloadCost f cold) 1 rest (st1.sload self slot)
+      let p := st.probeSlot self slot (Gas.hasAccessLists f)
+      pushResult fr p.st (Gas.sloadCost f p.cold) 1 rest p.value
   else if op = 0x55 then
     if fr.sp < 2 then failWith st "stack underflow"
     else
@@ -178,14 +181,13 @@ def stepOther (ctx : Ctx) (fr : Frame) (st : State) (op : Nat) : Step :=
       if fr.isStatic then failWith st "write protection"
       else if Gas.sstoreHasSentry f && fr.gas ≤ Gas.sstoreSentryGas then failWith st "out of gas"
       else
-        let cold := Gas.hasAccessLists f && !st.isWarmSlot self slot
-        let st1 := if Gas.hasAccessLists f then st.warmSlot self slot else st
-        let current := st1.sload self slot
-        let original := (st1.slot self slot).original
-        let (cost, refundDelta) := Gas.sstoreCost f original current v cold
-        if fr.gas < cost then failWith st "out of gas"
+        -- A failed frame is rolled back by its caller, so the warmed state is
+        -- returned on every path and the pre-access state is never retained.
+        let p := st.probeSlot self slot (Gas.hasAccessLists f)
+        let (cost, refundDelta) := Gas.sstoreCost f p.original p.value v p.cold
+        if fr.gas < cost then failWith p.st "out of gas"
         else
-          let st2 := st1.sstore self slot v
+          let st2 := p.st.storeAt p.present p.index self slot v
           let st3 := if refundDelta = 0 then st2 else st2.setRefund (st2.refund + refundDelta)
           .next { fr with gas := fr.gas - cost, stack := rest, pc := fr.pc + 1 } st3
   else if op = 0x56 then
@@ -194,8 +196,7 @@ def stepOther (ctx : Ctx) (fr : Frame) (st : State) (op : Nat) : Step :=
       let dest := fr.arg 0
       let rest := fr.drop 1
       if fr.gas < 8 then failWith st "out of gas"
-      else if !validDest fr dest then failWith st "invalid jump"
-      else .next { fr with gas := fr.gas - 8, stack := rest, pc := dest, lastDest := some dest, backEdges := fr.backEdges + (if dest <= fr.pc then 1 else 0) } st
+      else jumpTo ctx fr st 8 dest rest
   else if op = 0x57 then
     if fr.sp < 2 then failWith st "stack underflow"
     else
@@ -204,13 +205,15 @@ def stepOther (ctx : Ctx) (fr : Frame) (st : State) (op : Nat) : Step :=
       let rest := fr.drop 2
       if fr.gas < 10 then failWith st "out of gas"
       else if cond = 0 then .next { fr with gas := fr.gas - 10, stack := rest, pc := fr.pc + 1 } st
-      else if !validDest fr dest then failWith st "invalid jump"
-      else .next { fr with gas := fr.gas - 10, stack := rest, pc := dest, lastDest := some dest, backEdges := fr.backEdges + (if dest <= fr.pc then 1 else 0) } st
+      else jumpTo ctx fr st 10 dest rest
   else if op = 0x58 then pushConst fr st 2 fr.pc
   else if op = 0x59 then pushConst fr st 2 fr.memory.size
   else if op = 0x5a then pushConst fr st 2 (fr.gas - 2)
   else if op = 0x5b then
-    if fr.gas < 1 then failWith st "out of gas" else .next { fr with gas := fr.gas - 1, pc := fr.pc + 1 } st
+    if fr.gas < 1 then failWith st "out of gas"
+    else
+      let hot := fr.hot || (ctx.tier == .adaptive && fr.tags.get! fr.pc &&& 0x40 != 0)
+      .next { fr with gas := fr.gas - 1, pc := fr.pc + 1, hot } st
   else if op = 0x5c then
     if fr.sp < 1 then failWith st "stack underflow"
     else
@@ -258,9 +261,9 @@ def stepOther (ctx : Ctx) (fr : Frame) (st : State) (op : Nat) : Step :=
     else
       let a := fr.sp - 1
       let b := a - n
-      let top := fr.stack[a]!
-      let deep := fr.stack[b]!
-      .next { fr with gas := fr.gas - 3, stack := (fr.stack.set! a deep).set! b top, pc := fr.pc + 1 } st
+      let top := fr.stack.get a
+      let deep := fr.stack.get b
+      .next { fr with gas := fr.gas - 3, stack := (fr.stack.set a deep).set b top, pc := fr.pc + 1 } st
   else if 0xa0 ≤ op ∧ op ≤ 0xa4 then
     let n := op - 0xa0
     if fr.sp < 2 then failWith st "stack underflow"
@@ -314,70 +317,24 @@ def step (ctx : Ctx) (fr : Frame) (st : State) : Step := Id.run do
   let some v := value | return failWith st "invalid opcode"
   return pushWord fr st cost (fr.drop argc) v
 
+/-- Forced Tier 1 compiles the whole code before the first instruction. -/
 private def shouldCompile (ctx : Ctx) (fr : Frame) : Bool :=
-  fr.schedule.isEmpty && fr.pc < fr.code.size &&
-    (ctx.tier == .tier1 || (ctx.tier == .adaptive && fr.backEdges >= 3))
+  ctx.tier == .tier1 && !fr.analyzed && fr.pc < fr.code.size
+
+private def compileWhole (ctx : Ctx) (fr : Frame) : Frame × Nat :=
+  let (tags, blocks) := compileAll (ctx.fork.atLeast .constantinople) fr.code
+  ({fr with tags, analyzed := true, hot := true}, blocks)
+
+private def lookupTags (code : Bytes) (fork : Fork) : List ((Fork × Bytes) × ByteArray) → Option ByteArray
+  | [] => none
+  | ((f, c), tags) :: rest =>
+    if f == fork && c.size == code.size && c == code then some tags else lookupTags code fork rest
 
 private def primeFrame (ctx : Ctx) (fr : Frame) : Frame :=
-  if ctx.tier == .tier0 || !fr.schedule.isEmpty then fr
-  else match ctx.schedules.lookup (ctx.fork, fr.code) with
-    | some items => {fr with schedule := items}
+  if ctx.tier != .adaptive || fr.analyzed then fr
+  else match lookupTags fr.code ctx.fork ctx.schedules with
+    | some tags => {fr with tags, analyzed := true, hot := true}
     | none => fr
-
-/-- Called only for schedule entries with a fusion tag. Falling back to scalar
-    dispatch preserves intermediate stack overflow and exceptional gas rules. -/
-private def fused (fr : Frame) (tag imm : Nat) : Option Frame := Id.run do
-  if tag == 0x101 || tag == 0x102 then
-    let cost := if tag == 0x101 then 9 else 11
-    if fr.sp < 2 || fr.sp >= stackLimit || fr.gas < cost then return none
-    let a := fr.word 0
-    let b := fr.word 1
-    let v := if tag == 0x101 then U256.add b a else U256.mul b a
-    let stack := (fr.stack.set! (fr.sp-2) a).set! (fr.sp-1) v
-    return some {fr with pc := fr.pc+3, gas := fr.gas-cost, stack}
-  if tag == 0x103 then
-    if fr.sp <= imm || fr.sp >= stackLimit then return none
-    let off := (U256.add (fr.word imm) (fr.word 0)).toNat
-    let cost := 9 + rangeCost fr.memory off 32
-    if fr.gas < cost then return none
-    let mem := memExtend fr.memory (off+32)
-    let stack := fr.stack.set! (fr.sp-1) (Memory.loadWord mem off)
-    return some {fr with pc := fr.pc+3, gas := fr.gas-cost, memory := mem, stack}
-  if tag == 0x100 then
-    if fr.sp == 0 || fr.sp >= stackLimit then return none
-    let off := fr.arg 0
-    let cost := 9 + rangeCost fr.memory off 32
-    if fr.gas < cost then return none
-    let mem := memExtend fr.memory (off+32)
-    let high := (Memory.loadWord mem off).l3
-    let sign := if high >>> 63 == 0 then 0 else (~~~0 : UInt64)
-    let n := (imm-192).toUInt64
-    let low := if n == 0 then high else (high >>> n) ||| (sign <<< (64-n))
-    let word := U256.mk low sign sign sign
-    return some {fr with pc := fr.pc+4, gas := fr.gas-cost, memory := mem, stack := fr.stack.set! (fr.sp-1) word}
-  if tag == 0x50 then
-    if fr.sp < 2 || fr.gas < 4 then return none
-    return some {fr with pc := fr.pc+2, gas := fr.gas-4, stack := fr.drop 2}
-  if fr.sp >= stackLimit then return none
-  if tag == 0x56 then
-    if fr.gas < 11 || !validDest fr imm then return none
-    return some {fr with pc := imm, gas := fr.gas-11}
-  let cost := if tag == 2 then 8 else 6
-  if fr.sp == 0 || fr.gas < cost then return none
-  let some g := U256.binary? tag | return none
-  let result := g (U256.small imm.toUInt64) (fr.word 0)
-  return some {fr with pc := fr.pc+3, gas := fr.gas-cost, stack := fr.stack.set! (fr.sp-1) result}
-
-@[inline] private def scheduleItem (fr : Frame) : UInt64 :=
-  fr.schedule.getD fr.pc 0
-
-private def dispatch (ctx : Ctx) (fr : Frame) (st : State) : Step :=
-  let item := scheduleItem fr
-  let tag := (item >>> 16 &&& 65535).toNat
-  if tag == 0 then step ctx fr st
-  else match fused fr tag (item >>> 32).toNat with
-    | some next => .next next st
-    | none => step ctx fr st
 
 private def settleChild (o : Outcome) (s : State) (cp : Nat) : State :=
   if o.status == .success then s else s.rollback cp
@@ -385,40 +342,33 @@ private def settleChild (o : Outcome) (s : State) (cp : Nat) : State :=
 /-- The outer bound counts slow dispatch iterations. The inner budget also
     counts every dispatch consumed by a native hot-loop batch. Both start at
     the same value, and the inner budget decreases at least once per iteration. -/
-private def runLoop (ctx : Ctx) : Nat → Nat → Frame → State → Outcome × State
+private def runLoop (ctx : Ctx) (base : UInt64) : Nat → Nat → Frame → State → Outcome × State
   | 0, _, _, st | _, 0, _, st => (emptyOutcome .outOfFuel 0, st)
   | iterations+1, fuel+1, frame, st =>
-    let fr := if shouldCompile ctx frame then {frame with schedule := compileSchedule ctx.fork frame.code} else frame
-    let (fr, spent) := if fr.schedule.isEmpty then (fr,0) else Hot.run ctx.fork (fuel+1) fr
+    let fr := if shouldCompile ctx frame then (compileWhole ctx frame).1 else frame
+    let (fr, spent) := if ctx.tier == .reference then (fr,0) else Hot.run (fr.flags base) (fuel+1) fr
     if spent > fuel then (emptyOutcome .outOfFuel 0, st) else
     let remaining := fuel-spent
-    match dispatch ctx fr st with
-    | .next next s => runLoop ctx iterations remaining next s
+    match step ctx fr st with
+    | .next next s => runLoop ctx base iterations remaining next s
     | .halt o s => (o,s)
     | .call child cp parent off len s =>
-      let (o,s) := runLoop ctx iterations remaining (primeFrame ctx child) s
-      runLoop ctx iterations remaining (resume parent o off len) (if o.status == .success then s else s.rollbackNested cp)
+      let (o,s) := runLoop ctx base iterations remaining (primeFrame ctx child) s
+      runLoop ctx base iterations remaining (resume parent o off len) (if o.status == .success then s else s.rollbackNested cp)
     | .create child cp parent addr s =>
-      let (o,s) := runLoop ctx iterations remaining (primeFrame ctx child) s
+      let (o,s) := runLoop ctx base iterations remaining (primeFrame ctx child) s
       let (o,s) := depositCode ctx.fork addr o s
-      runLoop ctx iterations remaining (resumeCreate parent addr o) (if o.status == .success then s else s.rollbackNested cp)
+      runLoop ctx base iterations remaining (resumeCreate parent addr o) (if o.status == .success then s else s.rollbackNested cp)
 termination_by structural iterations _ _ _ => iterations
 
 def run (ctx : Ctx) (fuel : Nat) (fr : Frame) (st : State) :=
-  runLoop ctx fuel fuel (primeFrame ctx fr) st
+  runLoop ctx ctx.flags fuel fuel (primeFrame ctx fr) st
 
 inductive Event where
   | step (fr : Frame) (st : State) (op cost : Nat)
   | dispatch (tier : Nat) (fusion : String) (ops : Nat)
-  | compileStart | compileEnd (schedule : Array UInt64) | jumpdestProof
+  | compileStart | compileEnd (blocks : Nat) | jumpdestProof
   | precompile (addr : Nat)
-
-private def fusionName : Nat → String
-  | 0x100 => "MLOAD_PUSH_SAR" | 0x101 => "DUP1_SWAP2_ADD" | 0x102 => "DUP1_SWAP2_MUL"
-  | 0x103 => "DUP_ADD_MLOAD"
-  | 1 => "PUSH1_ADD" | 2 => "PUSH1_MUL" | 3 => "PUSH1_SUB"
-  | 0x16 => "PUSH1_AND" | 0x17 => "PUSH1_OR" | 0x18 => "PUSH1_XOR"
-  | 0x56 => "PUSH1_JUMP" | 0x50 => "POP_POP" | _ => ""
 
 private def observeStep [Monad m] (emit : Event → m Unit) (ctx : Ctx) (fr : Frame) (st : State)
     (result : Step) : m Unit := do
@@ -429,14 +379,29 @@ private def observeStep [Monad m] (emit : Event → m Unit) (ctx : Ctx) (fr : Fr
     | .halt o _ => if o.status == .failure then Bytecode.staticGas ctx.fork op else fr.gas-o.gasLeft
     | .call _ _ parent _ _ _ | .create _ _ parent _ _ => fr.gas-parent.gas
   emit (.step fr st op cost)
-  if (op == 0x56 || op == 0x57) && fr.schedule.isEmpty && fr.sp >= (if op == 0x56 then 1 else 2)
-      && (op == 0x56 || fr.arg 1 != 0) && fr.gas >= (if op == 0x56 then 8 else 10)
-      && fr.lastDest != some (fr.arg 0) && Bytes.getZ fr.code (fr.arg 0) == 0x5b then emit .jumpdestProof
+  if (op == 0x56 || op == 0x57) && fr.sp >= (if op == 0x56 then 1 else 2)
+      && (op == 0x56 || fr.arg 1 != 0) && fr.gas >= (if op == 0x56 then 8 else 10) then
+    -- Replays the pure bookkeeping of the taken jump to time and count it.
+    let flags := fr.flags ctx.flags
+    let r := arrive flags fr.code fr.tags (fr.arg 0)
+    if r.proved then emit .jumpdestProof
+    if r.blocks != 0 then
+      emit .compileStart
+      let again := compileFrom (flags &&& 1 != 0) false fr.code (fr.code.size + 1) fr.tags (fr.arg 0) true 0
+      emit (.compileEnd again.2)
   if [0xf1,0xf2,0xf4,0xfa].contains op && fr.sp >= (if op <= 0xf2 then 7 else 6) then
     let addr := fr.arg 1 % addressMask
     if Gas.isPrecompile ctx.fork addr && fr.depth < callDepthLimit &&
         (op > 0xf2 || fr.arg 2 <= st.balance fr.address) then
       if let .next .. := result then emit (.precompile addr)
+
+/-- The logical steps of a fused dispatch, when every one of them succeeds. -/
+private def fusedSteps (ctx : Ctx) : Nat → Frame → State → Array (Frame × State × Step) → Option (Array (Frame × State × Step))
+  | 0, _, _, acc => some acc
+  | k+1, fr, st, acc =>
+    match step ctx fr st with
+    | .next next s => fusedSteps ctx k next s (acc.push (fr, st, .next next s))
+    | _ => none
 
 def observedLoop [Monad m] (emit : Event → m Unit) (ctx : Ctx) :
     Nat → Frame → State → m (Outcome × State)
@@ -445,22 +410,22 @@ def observedLoop [Monad m] (emit : Event → m Unit) (ctx : Ctx) :
     let mut fr := frame
     if shouldCompile ctx fr then
       emit .compileStart
-      fr := {fr with schedule := compileSchedule ctx.fork fr.code}
-      emit (.compileEnd fr.schedule)
-    let item := scheduleItem fr
-    let tag := (item >>> 16 &&& 65535).toNat
-    let tier := if fr.schedule.isEmpty then 0 else 1
-    if tag != 0 then
-      if let some next := fused fr tag (item >>> 32).toNat then
-        let a := step ctx fr st
-        if let .next mid s := a then
-          emit (.dispatch tier (fusionName tag) (if tag >= 0x100 then 3 else 2))
-          observeStep emit ctx fr st a
-          let b := step ctx mid s
-          observeStep emit ctx mid s b
-          if tag >= 0x100 then
-            if let .next third s2 := b then observeStep emit ctx third s2 (step ctx third s2)
-          return ← observedLoop emit ctx fuel next st
+      let (compiled, blocks) := compileWhole ctx fr
+      fr := compiled
+      emit (.compileEnd blocks)
+    let tier := if fr.hot || fr.analyzed then 1 else 0
+    let op := fr.code.get! fr.pc
+    let tag := fr.tags.get! fr.pc
+    if tag != 0 && op != 0x5b && ctx.tier != .tier0 && ctx.tier != .reference then
+      -- The batched loop leaves a fusion to the single-opcode handlers when a
+      -- load or store would expand memory, so such runs count as plain dispatches.
+      let steady (steps : Array (Frame × State × Step)) := steps.all fun (f, _, r) =>
+        match r with | .next next _ => next.memory.size == f.memory.size | _ => false
+      if let some steps := (fusedSteps ctx (fusionOps tag) fr st #[]).filter steady then
+        emit (.dispatch tier (fusionName tag) (fusionOps tag))
+        for (f, s, r) in steps do observeStep emit ctx f s r
+        if let some (_, _, .next next s) := steps.back? then
+          return ← observedLoop emit ctx fuel next s
     let result := step ctx fr st
     if fr.pc < fr.code.size then emit (.dispatch tier "" 1)
     observeStep emit ctx fr st result

@@ -93,7 +93,7 @@ private def prepare (j : Json) (mode : String) (raw : Bool) : Except String Work
     accounts := (addr, {balance := ← numOr account "balance", nonce := ← numOr account "nonce", code : Account}) :: accounts
     if mode == "warm" && !raw && !code.isEmpty then
       if !schedules.any (fun pair => pair.1 == (fork, code)) then
-        schedules := ((fork, code), compileSchedule fork code) :: schedules
+        schedules := ((fork, code), (compileAll (fork.atLeast .constantinople) code).1) :: schedules
     let slots := (account.getObjVal? "storage").toOption.getD (.arr #[])
     match slots with
     | .obj obj =>

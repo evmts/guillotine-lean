@@ -17,7 +17,14 @@ GUIL_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-guillotine-bins.tzst)
 W45_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-workloads-45.tzst)
 BUILD_URL=$("$CFBOX" sign --hours 24 cache/guillotine-lean-build.tzst)
 
-exec "$CFBOX" run --cpu 4 --r2 \
+ARTIFACT_ARGS=()
+if [[ -n "${ARTIFACT:-}" ]]; then ARTIFACT_ARGS=(--artifact "$ARTIFACT" --output "${ARTIFACT_OUT:-/tmp/guillotine-lean-artifact.tgz}"); fi
+BASE_URL=$("$CFBOX" sign --hours 24 cache/guillotine-lean-bench-baseline.zst)
+CPP_URL=$("$CFBOX" sign --hours 24 cache/guillotine-lean-cpp-leader.zst)
+
+exec "$CFBOX" run --cpu 4 --r2 ${ARTIFACT_ARGS[@]+"${ARTIFACT_ARGS[@]}"} \
+  --env "BASE_URL=$BASE_URL" \
+  --env "CPP_URL=$CPP_URL" \
   --env "LEAN_URL=$LEAN_URL" \
   --env "DEPS_URL=$DEPS_URL" \
   --env "EEST_URL=$EEST_URL" \
@@ -68,16 +75,24 @@ else
   if [[ "$NEED_EEST" == "1" ]]; then targets+=(guillotine-lean-eest); fi
   if [[ "$NEED_BENCH" == "1" ]]; then targets+=(guillotine-lean-bench); fi
   lake build "${targets[@]}"
+  ./scripts/check_proofs.sh
   .lake/build/bin/guillotine-lean-test
   .lake/build/bin/precompile-tests
   if [[ "$NEED_EEST" == "1" ]]; then
-    for tier in adaptive 0 1; do
+    for tier in adaptive 0 1 reference; do
       .lake/build/bin/guillotine-lean-eest --dir "$EEST_DIR" --tier "$tier"
     done
   fi
   if [[ "$NEED_BENCH" == "1" ]]; then
-    python3 scripts/parity_trace.py
-    python3 scripts/parity.py --samples 1
+    leader=()
+    if curl -fsS "$CPP_URL" 2>/dev/null | zstd -dcq > /tmp/guillotine-cpp-bench 2>/dev/null && [[ -s /tmp/guillotine-cpp-bench ]]; then
+      chmod +x /tmp/guillotine-cpp-bench
+      leader=(--leader /tmp/guillotine-cpp-bench)
+    else
+      echo "C++ fleet leader binary is not cached; skipping the cross-engine trace comparison" >&2
+    fi
+    python3 scripts/parity_trace.py ${leader[@]+"${leader[@]}"}
+    python3 scripts/parity.py --warmup 1 --samples 3
   fi
 fi
 '

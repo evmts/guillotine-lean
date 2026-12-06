@@ -6,7 +6,7 @@ open GuillotineSpec GuillotineSpec.Evm
 /-- Every successful result push in the interpreter stays within 1024 slots and
     leaves exactly the initial gas less its charge. -/
 theorem pushWord_invariants (fr next : Frame) (s s' : State) (cost : Nat)
-    (rest : Array U256) (v : U256) (h : pushWord fr s cost rest v = .next next s') :
+    (rest : Stack) (v : U256) (h : pushWord fr s cost rest v = .next next s') :
     next.sp ≤ 1024 ∧ next.gas + cost = fr.gas ∧ next.gas ≤ fr.gas := by
   unfold pushWord at h
   split at h
@@ -14,7 +14,7 @@ theorem pushWord_invariants (fr next : Frame) (s s' : State) (cost : Nat)
   · split at h
     · cases h
     · cases h
-      simp only [Frame.sp, Array.size_push]
+      simp only [Frame.sp, Stack.size_push]
       unfold stackLimit at *
       omega
 

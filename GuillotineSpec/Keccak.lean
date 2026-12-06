@@ -1,6 +1,7 @@
 /- Ethereum Keccak-256. The 25 lanes are stored unboxed in one constructor.
    Coordinates are (x,y) and input lanes advance x first (Keccak-f[1600]). -/
 import GuillotineSpec.Hex
+import Guillotine.U256
 
 namespace GuillotineSpec.Keccak
 
@@ -202,5 +203,13 @@ def hashWord (input : Bytes) : Nat :=
     let hi := (swapBytes st.a00).toNat <<< 64 ||| (swapBytes st.a10).toNat
     let lo := (swapBytes st.a20).toNat <<< 64 ||| (swapBytes st.a30).toNat
     hi <<< 128 ||| lo
+
+/-- Digest as a stack word: limbs come straight from the byte-swapped lanes. -/
+def hashU256 (input : Bytes) : Guillotine.U256 :=
+  if input.isEmpty then
+    ⟨0x7bfad8045d85a470, 0xe500b653ca82273b, 0x927e7db2dcc703c0, 0xc5d2460186f7233c⟩
+  else
+    let st := finalState input
+    ⟨swapBytes st.a30, swapBytes st.a20, swapBytes st.a10, swapBytes st.a00⟩
 
 end GuillotineSpec.Keccak

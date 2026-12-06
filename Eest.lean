@@ -22,6 +22,7 @@ private def parse : Options → List String → Except String Options
       | "adaptive" => pure Tier.adaptive
       | "0" | "tier0" => pure Tier.tier0
       | "1" | "tier1" => pure Tier.tier1
+      | "reference" => pure Tier.reference
       | _ => throw "tier must be adaptive, 0, or 1"
     parse {opts with tier := t} xs
   | _, x :: _ => .error s!"invalid option {x}"

@@ -1,100 +1,98 @@
 # Benchmarks
 
-Cloudflare job `f02cb398cebe59ec2a4ccc2f` matched Zig on **90/90 executions** across 45 workloads. Lean measured **0.0997× Zig's speed warm** and **0.0529× cold**. Lean was faster on 0/45 warm workloads and 1/45 cold workloads.
+Cloudflare job `feaff4a1373c4157d53f7d37` matched Zig on **90/90 executions** across 45 workloads and measured Lean at **0.199× Zig's speed warm** and **0.147× cold**. The previous release measured 0.0997× warm and 0.0529× cold. The 0.25× goal of the performance audit was not reached. [PERF_REVIEW.md](PERF_REVIEW.md) explains what changed and what still costs the most.
 
-## Native interpreter compared with Zig
+## Before and after in one container
 
-One worker ran one workload and engine at a time on the same four-vCPU Cloudflare container. Each engine performed one warmup and three timed samples. For each workload, speed relative to Zig is Zig's median duration divided by Lean's median duration. The headline takes the median of those 45 ratios per mode. The runner checks success, exact gas used and every output byte.
+Cloudflare job `4c408b72571a9700587fed60` ran three binaries on each workload in turn: Zig, the previous Lean release (commit `06ad271`) and the current Lean build. Each engine performed two warmups and five timed samples per mode. Ratios are Zig's median divided by Lean's median. All 90 current-build executions matched Zig on success, gas used and output bytes.
 
-| Workload | Warm Zig (µs) | Warm Lean (µs) | Warm ratio | Cold Zig (µs) | Cold Lean (µs) | Cold ratio |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `aggregation_router_v6` | 156.71 | 2,142.12 | 0.0732× | 444.95 | 26,704.82 | 0.0167× |
-| `airdrop` | 1.64 | 8.60 | 0.1907× | 1.15 | 11.15 | 0.1031× |
-| `balancer_vault` | 42.29 | 424.24 | 0.0997× | 97.45 | 4,968.75 | 0.0196× |
-| `bswap64` | 2.33 | 10.68 | 0.2182× | 1.39 | 38.34 | 0.0363× |
-| `bswap64_opt` | 1.28 | 6.54 | 0.1957× | 2.01 | 49.15 | 0.0409× |
-| `burntpix` | 34,500.27 | 560,489.93 | 0.0616× | 33,069.05 | 558,834.27 | 0.0592× |
-| `cold_large_contract` | 0.49 | 1.76 | 0.2784× | 0.68 | 1.77 | 0.3842× |
-| `counter` | 1.44 | 4.37 | 0.3295× | 1.77 | 19.77 | 0.0895× |
-| `curve_3pool` | 15.96 | 264.34 | 0.0604× | 24.19 | 1,775.22 | 0.0136× |
-| `curve_stableswap` | 52.96 | 996.39 | 0.0532× | 63.65 | 1,204.21 | 0.0529× |
-| `curve_tricrypto2` | 29.28 | 908.38 | 0.0322× | 92.45 | 7,376.90 | 0.0125× |
-| `deep_call_revert` | 16.86 | 203.72 | 0.0828× | 162.14 | 367.91 | 0.4407× |
-| `entry_point_v0_7` | 199.75 | 923.33 | 0.2163× | 254.92 | 7,071.57 | 0.0360× |
-| `erc20_transfer` | 6,629.12 | 107,762.39 | 0.0615× | 7,365.69 | 111,500.04 | 0.0661× |
-| `factorial` | 16.91 | 319.17 | 0.0530× | 20.48 | 332.42 | 0.0616× |
-| `fiat_token` | 1.69 | 6.87 | 0.2460× | 0.97 | 34.94 | 0.0278× |
-| `fibonacci` | 15.44 | 251.28 | 0.0614× | 16.71 | 257.10 | 0.0650× |
-| `hash_10k` | 3,350.34 | 33,354.89 | 0.1004× | 4,183.10 | 37,252.61 | 0.1123× |
-| `loop_arithmetic` | 66.66 | 863.22 | 0.0772× | 57.41 | 1,048.75 | 0.0547× |
-| `loop_create2_deploy` | 67.73 | 391.62 | 0.1729× | 66.89 | 420.75 | 0.1590× |
-| `loop_keccak_unique` | 637.82 | 6,162.68 | 0.1035× | 673.17 | 5,137.29 | 0.1310× |
-| `loop_memory` | 52.46 | 1,214.64 | 0.0432× | 40.37 | 1,285.06 | 0.0314× |
-| `loop_staticcall` | 35.46 | 1,050.61 | 0.0338× | 25.61 | 744.63 | 0.0344× |
-| `loop_storage` | 36.81 | 911.30 | 0.0404× | 41.72 | 821.88 | 0.0508× |
-| `loop_transient_storage` | 91.16 | 1,476.23 | 0.0618× | 99.14 | 1,417.48 | 0.0699× |
-| `onchain_lm_v2` | 191,495.33 | 4,053,526.81 | 0.0472× | 213,291.54 | 4,103,733.08 | 0.0520× |
-| `precompile_bls12_381` | 3.48 | 4.91 | 0.7088× | 4.96 | 4.81 | 1.0312× |
-| `precompile_bn254_pairing` | 614.09 | 1,009.94 | 0.6080× | 696.57 | 980.67 | 0.7103× |
-| `precompile_ecrecover` | 37.36 | 48.62 | 0.7684× | 35.30 | 46.47 | 0.7596× |
-| `precompile_kzg` | 1,050.78 | 1,285.24 | 0.8176× | 881.96 | 1,304.35 | 0.6762× |
-| `precompile_modexp` | 1,479.50 | 1,722.74 | 0.8588× | 1,311.13 | 1,422.30 | 0.9218× |
-| `precompile_p256verify` | 65.97 | 72.45 | 0.9106× | 50.59 | 67.36 | 0.7510× |
-| `precompile_sha256` | 1.23 | 45.63 | 0.0270× | 1.38 | 43.88 | 0.0314× |
-| `push0_proxy` | 1.06 | 3.85 | 0.2753× | 0.64 | 7.36 | 0.0870× |
-| `seaport` | 2.29 | 11.31 | 0.2025× | 1.39 | 23.97 | 0.0580× |
-| `snailtracer` | 34,656.26 | 778,546.84 | 0.0445× | 56,522.68 | 746,930.36 | 0.0757× |
-| `succinct_staking` | 10.39 | 75.84 | 0.1370× | 17.41 | 3,240.89 | 0.0054× |
-| `uniswap_v2_pair` | 1.77 | 5.26 | 0.3365× | 1.19 | 35.19 | 0.0338× |
-| `uniswap_v3_pool` | 13.06 | 331.60 | 0.0394× | 14.83 | 1,371.21 | 0.0108× |
-| `uniswap_v4_pool_manager` | 7.39 | 88.94 | 0.0831× | 11.70 | 1,470.14 | 0.0080× |
-| `univ2_router` | 1.36 | 7.92 | 0.1717× | 2.67 | 1,101.60 | 0.0024× |
-| `universal_router` | 46.25 | 553.24 | 0.0836× | 120.11 | 5,369.90 | 0.0224× |
-| `usdc_proxy` | 1.45 | 8.67 | 0.1672× | 2.24 | 112.78 | 0.0199× |
-| `usdt` | 5.45 | 65.88 | 0.0827× | 4.09 | 598.20 | 0.0068× |
-| `weth` | 3.44 | 39.41 | 0.0873× | 2.65 | 174.65 | 0.0152× |
+```
+                       before    after    median per-workload speedup
+warm median vs Zig     0.116x    0.200x   1.51x
+cold median vs Zig     0.056x    0.161x   2.70x
+workloads at 0.25x+    8 / 8     13 / 13  (warm / cold, of 45)
+```
 
-## Hot-loop measurements
+| Workload | Warm Zig (µs) | Warm before (µs) | Warm after (µs) | Warm ratio | Warm speedup | Cold Zig (µs) | Cold before (µs) | Cold after (µs) | Cold ratio | Cold speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `aggregation_router_v6` | 127.14 | 1,343.46 | 835.72 | 0.1521× | 1.61× | 254.27 | 17,313.12 | 1,774.83 | 0.1433× | 9.75× |
+| `airdrop` | 0.95 | 5.15 | 3.84 | 0.2474× | 1.34× | 1.09 | 10.48 | 22.43 | 0.0486× | 0.47× |
+| `balancer_vault` | 31.06 | 260.84 | 152.66 | 0.2035× | 1.71× | 72.67 | 4,547.28 | 792.13 | 0.0917× | 5.74× |
+| `bswap64` | 0.86 | 6.57 | 3.75 | 0.2293× | 1.75× | 1.16 | 37.41 | 5.32 | 0.2180× | 7.03× |
+| `bswap64_opt` | 0.91 | 7.84 | 3.65 | 0.2493× | 2.15× | 1.17 | 30.51 | 6.92 | 0.1691× | 4.41× |
+| `burntpix` | 27,105.65 | 416,887.30 | 148,266.21 | 0.1828× | 2.81× | 29,887.92 | 420,908.67 | 147,743.25 | 0.2023× | 2.85× |
+| `cold_large_contract` | 0.46 | 1.27 | 1.16 | 0.3966× | 1.09× | 0.59 | 1.52 | 1.54 | 0.3831× | 0.99× |
+| `counter` | 0.80 | 6.77 | 2.67 | 0.2995× | 2.53× | 1.85 | 25.40 | 2.93 | 0.6314× | 8.67× |
+| `curve_3pool` | 9.76 | 221.57 | 133.10 | 0.0733× | 1.66× | 19.99 | 1,191.53 | 178.71 | 0.1119× | 6.67× |
+| `curve_stableswap` | 37.67 | 651.35 | 447.95 | 0.0841× | 1.45× | 52.39 | 929.37 | 635.61 | 0.0824× | 1.46× |
+| `curve_tricrypto2` | 22.89 | 638.22 | 479.49 | 0.0477× | 1.33× | 70.36 | 6,390.70 | 861.99 | 0.0816× | 7.41× |
+| `deep_call_revert` | 14.69 | 161.95 | 208.12 | 0.0706× | 0.78× | 113.43 | 212.74 | 172.18 | 0.6588× | 1.24× |
+| `entry_point_v0_7` | 141.23 | 811.47 | 622.70 | 0.2268× | 1.30× | 206.10 | 5,674.31 | 904.07 | 0.2280× | 6.28× |
+| `erc20_transfer` | 5,228.90 | 96,285.54 | 58,229.70 | 0.0898× | 1.65× | 6,101.42 | 100,734.45 | 56,422.22 | 0.1081× | 1.79× |
+| `factorial` | 13.44 | 269.78 | 73.94 | 0.1818× | 3.65× | 19.72 | 245.95 | 75.73 | 0.2604× | 3.25× |
+| `fiat_token` | 1.03 | 3.81 | 2.64 | 0.3902× | 1.44× | 0.98 | 21.80 | 10.17 | 0.0964× | 2.14× |
+| `fibonacci` | 16.16 | 135.48 | 92.39 | 0.1749× | 1.47× | 15.95 | 145.51 | 96.56 | 0.1652× | 1.51× |
+| `hash_10k` | 3,097.63 | 28,067.62 | 9,219.81 | 0.3360× | 3.04× | 3,674.45 | 26,914.88 | 9,297.83 | 0.3952× | 2.89× |
+| `loop_arithmetic` | 51.22 | 610.34 | 367.33 | 0.1394× | 1.66× | 62.48 | 632.58 | 349.47 | 0.1788× | 1.81× |
+| `loop_create2_deploy` | 62.67 | 314.98 | 310.25 | 0.2020× | 1.02× | 63.82 | 341.14 | 300.40 | 0.2124× | 1.14× |
+| `loop_keccak_unique` | 664.46 | 4,180.10 | 1,368.24 | 0.4856× | 3.06× | 578.42 | 4,197.66 | 1,390.83 | 0.4159× | 3.02× |
+| `loop_memory` | 47.48 | 866.57 | 376.32 | 0.1262× | 2.30× | 39.47 | 934.59 | 476.52 | 0.0828× | 1.96× |
+| `loop_staticcall` | 24.87 | 711.64 | 613.40 | 0.0405× | 1.16× | 26.22 | 645.05 | 680.67 | 0.0385× | 0.95× |
+| `loop_storage` | 24.25 | 703.78 | 448.99 | 0.0540× | 1.57× | 46.21 | 776.76 | 404.47 | 0.1142× | 1.92× |
+| `loop_transient_storage` | 81.54 | 1,150.02 | 1,280.28 | 0.0637× | 0.90× | 83.24 | 1,499.00 | 1,309.31 | 0.0636× | 1.14× |
+| `onchain_lm_v2` | 142,234.22 | 2,971,462.88 | 711,514.70 | 0.1999× | 4.18× | 150,076.04 | 2,875,976.74 | 719,371.04 | 0.2086× | 4.00× |
+| `precompile_bls12_381` | 3.41 | 4.61 | 4.64 | 0.7349× | 0.99× | 3.44 | 4.61 | 6.05 | 0.5685× | 0.76× |
+| `precompile_bn254_pairing` | 529.50 | 810.25 | 791.62 | 0.6689× | 1.02× | 556.04 | 774.90 | 872.28 | 0.6375× | 0.89× |
+| `precompile_ecrecover` | 28.02 | 37.55 | 37.53 | 0.7466× | 1.00× | 28.04 | 40.34 | 59.45 | 0.4716× | 0.68× |
+| `precompile_kzg` | 875.66 | 1,291.86 | 1,313.43 | 0.6667× | 0.98× | 919.12 | 1,282.16 | 1,272.56 | 0.7223× | 1.01× |
+| `precompile_modexp` | 1,231.14 | 1,324.63 | 1,484.58 | 0.8293× | 0.89× | 1,201.11 | 1,293.01 | 1,346.77 | 0.8918× | 0.96× |
+| `precompile_p256verify` | 53.72 | 60.09 | 62.05 | 0.8658× | 0.97× | 50.50 | 59.28 | 70.73 | 0.7140× | 0.84× |
+| `precompile_sha256` | 1.10 | 40.60 | 1.22 | 0.9016× | 33.28× | 1.22 | 33.06 | 1.20 | 1.0167× | 27.55× |
+| `push0_proxy` | 0.50 | 3.21 | 5.68 | 0.0880× | 0.57× | 0.62 | 6.98 | 3.66 | 0.1694× | 1.91× |
+| `seaport` | 0.98 | 8.05 | 4.72 | 0.2076× | 1.71× | 1.23 | 22.11 | 7.62 | 0.1613× | 2.90× |
+| `snailtracer` | 32,571.07 | 572,226.32 | 319,630.32 | 0.1019× | 1.79× | 40,624.76 | 555,327.50 | 310,415.97 | 0.1309× | 1.79× |
+| `succinct_staking` | 8.79 | 61.45 | 39.33 | 0.2235× | 1.56× | 17.21 | 2,565.54 | 154.46 | 0.1114× | 16.61× |
+| `uniswap_v2_pair` | 0.70 | 5.11 | 5.22 | 0.1341× | 0.98× | 1.09 | 21.17 | 8.13 | 0.1341× | 2.60× |
+| `uniswap_v3_pool` | 8.07 | 213.89 | 170.97 | 0.0472× | 1.25× | 16.47 | 1,361.79 | 233.45 | 0.0706× | 5.83× |
+| `uniswap_v4_pool_manager` | 7.07 | 68.31 | 34.56 | 0.2046× | 1.98× | 7.55 | 939.24 | 66.77 | 0.1131× | 14.07× |
+| `univ2_router` | 1.42 | 7.03 | 4.65 | 0.3054× | 1.51× | 1.55 | 862.83 | 20.42 | 0.0759× | 42.25× |
+| `universal_router` | 33.82 | 360.97 | 217.05 | 0.1558× | 1.66× | 71.41 | 4,707.38 | 470.15 | 0.1519× | 10.01× |
+| `usdc_proxy` | 0.69 | 12.94 | 11.32 | 0.0610× | 1.14× | 1.18 | 89.24 | 33.09 | 0.0357× | 2.70× |
+| `usdt` | 5.47 | 36.99 | 38.02 | 0.1439× | 0.97× | 3.96 | 352.83 | 28.38 | 0.1395× | 12.43× |
+| `weth` | 2.89 | 25.29 | 15.03 | 0.1923× | 1.68× | 2.52 | 86.63 | 18.49 | 0.1363× | 4.69× |
 
-The earlier serial run in Cloudflare job `9f9964bf4369d0384f069032` used the narrow-word conversion paths and preceded the batched native dispatch loop and three-opcode fusions. Both jobs used one worker, one warmup and three samples. They ran in separate containers, so these timings include between-run variation. The warm medians below illustrate the workloads most affected by the dispatch changes.
+Container hosts differ in speed by up to 2×, so absolute microseconds are comparable only within one job. The largest gains are `precompile_sha256` (33× warm) and cold `univ2_router` (42×). `deep_call_revert`, `loop_transient_storage` and `push0_proxy` are slower warm, and `airdrop` and `loop_staticcall` are slower cold.
 
-| Workload | Earlier Lean (ms) | Final Lean (ms) | Speedup |
+## Instruction counts
+
+Callgrind counts executed instructions, which removes host variation. Cloudflare job `700b5cb7177a450099fd6928` profiled ten timed samples of each binary.
+
+| Workload | Before (instructions per sample) | After | Reduction |
 | --- | ---: | ---: | ---: |
-| factorial | 3.460 | 0.319 | 10.84× |
-| fibonacci | 3.489 | 0.251 | 13.89× |
-| loop_arithmetic | 23.356 | 0.863 | 27.06× |
-| loop_memory | 14.905 | 1.215 | 12.27× |
-| onchain_lm_v2 | 31,796.057 | 4,053.527 | 7.84× |
-
-## Word arithmetic
-
-Cloudflare job `5ac754a1a456f600ab1fc42e` measured the effect of handling narrow operands directly in four-limb arithmetic. The change accelerates conversion between EVM words and Lean naturals used for memory offsets and loop counters, multiplication of two single-limb words and wide division by one. Lean proves the representation, modular addition and modular subtraction properties for the optimized word type.
-
-Both binaries were built from the same source snapshot except for the word implementation. For each workload and mode the runner alternated the binaries' execution order across four rounds. Each invocation ran two warmups and seven timed samples. The table reports the median of the four per-round medians. All results agreed on success, gas and output.
-
-| Workload | Warm before (µs) | Warm after (µs) | Warm speedup | Cold before (µs) | Cold after (µs) | Cold speedup |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| factorial | 1300.39 | 1067.96 | 1.22× | 1253.68 | 1017.78 | 1.23× |
-| fibonacci | 1261.68 | 1034.51 | 1.22× | 1237.34 | 974.85 | 1.27× |
-| loop_arithmetic | 14582.65 | 13300.09 | 1.10× | 14728.85 | 13963.56 | 1.05× |
-| loop_memory | 6021.37 | 3040.94 | 1.98× | 5892.34 | 2731.96 | 2.16× |
-| loop_storage | 1864.83 | 1545.79 | 1.21× | 1893.72 | 1173.68 | 1.61× |
-
-## Memory and Keccak
-
-On Cloudflare, the direct big-endian load/store path reduced the mean time for an unaligned 32-byte store followed by a load from 3,573 ns to 86 ns over 100,000 pairs. The test compared 17,028 ordinary offsets and four oversized word offsets with the previous implementation. The generated C for the store uses the four native word limbs and 32 byte-array writes. Run `5666b8d775a127e4ce4a07e7` measured the pair, and run `388f330a17b976f34fa9460e` inspected the generated C.
-
-Keccak's fixed-width paths reduced the isolated 32-byte hash from 68,451 ns to 1,143 ns and the 64-byte hash from 65,266 ns to 1,137 ns. Differential checks compared every input length from zero through 449 bytes. The generated round uses native 64-bit lanes and a Lean reference-count uniqueness check that permits in-place reuse. Cloudflare run `76c5e6b084d9d39838789b5b` measured the hashes.
+| `factorial` warm | 3,942,165 | 1,526,848 | 2.6× |
+| `loop_memory` warm | 13,158,791 | 6,162,262 | 2.1× |
+| `loop_storage` warm | 9,751,198 | 5,433,778 | 1.8× |
+| `loop_staticcall` warm | 7,647,278 | 7,256,025 | 1.05× |
+| `univ2_router` cold | 11,229,878 | 383,829 | 29× |
 
 ## Trace comparison
 
-Cloudflare job `39dcad554053e7e0d73d7d6b` compared the actual `factorial` workload to the C++ fleet leader. All 18,018 steps agreed on opcode, PC, pre-step gas, depth, stack, memory size and refund. At step 18,014, C++ reported the static MSTORE cost of 3. Lean reported the total cost of 6 including memory expansion, as confirmed by the next step's gas. The warm profiles had identical logical opcode and trigram counts. C++ used 11,014 dispatches and Lean used 14,017. The same job verified that opcode 0x44 reads and reports DIFFICULTY in London and PREVRANDAO in Paris for both traces and profiles.
+Cloudflare job `feaff4a1373c4157d53f7d37` compared the `factorial` workload to the C++ fleet leader. All 18,018 steps agreed on opcode, PC, pre-step gas, depth, stack, memory size and refund. At step 18,014, C++ reported the static MSTORE cost of 3. Lean reported the total cost of 6 including memory expansion, as confirmed by the next step's gas. The warm profiles had identical logical opcode and trigram counts. C++ used 11,014 dispatches and Lean used 12,015. The same job verified that opcode 0x44 reads and reports DIFFICULTY in London and PREVRANDAO in Paris for both traces and profiles.
+
+Profile counters come from a replay through the single-opcode handlers. A fusion is counted when every one of its opcodes succeeds without growing memory, which is the condition under which the batched loop executes it as one dispatch.
 
 ## Reproduction
 
-The benchmark suite and Zig reference binary are fetched inside the Cloudflare container. Warm executions preload schedules for contract code. Cold executions start with empty schedule caches and may promote within the transaction. An untimed execution initializes process-wide cryptographic tables. Each timed sample starts from the same transaction state. Profiling measures the uninstrumented run, then replays the workload with counters.
+The benchmark suite, the Zig reference binary and the C++ leader binary are fetched inside the Cloudflare container. Warm executions preload a complete tag table for each contract. Cold executions start with no table, prove jump targets on first arrival and compile a region on its third arrival. An untimed execution initializes process-wide cryptographic tables. Each timed sample starts from the same transaction state.
 
 ```sh
+NEED_EEST=1 NEED_BENCH=1 ./scripts/cf_run.sh
 NEED_BENCH=1 ./scripts/cf_run.sh 'lake build guillotine-lean-bench && python3 scripts/parity.py --warmup 1 --samples 3'
-NEED_BENCH=1 ./scripts/cf_run.sh 'lake build guillotine-lean-bench && python3 scripts/parity_trace.py'
+NEED_BENCH=1 ./scripts/cf_run.sh 'lake build guillotine-lean-bench && apt-get install -y -qq valgrind && scripts/prof.sh factorial warm 10'
+```
+
+The before-and-after table needs the previous release's binary, which `scripts/cf_run.sh` exposes as `$BASE_URL`:
+
+```sh
+NEED_BENCH=1 ./scripts/cf_run.sh 'lake build guillotine-lean-bench && curl -fsS "$BASE_URL" | zstd -dcq > /tmp/base-bench && chmod +x /tmp/base-bench && python3 scripts/ab.py all 5'
 ```

@@ -91,7 +91,7 @@ def run (fork : Fork) (address gas : Nat) (input : ByteArray) : Option (Bool × 
     let output := match address with
       | 1 => (nativeCrypto 1 input).map fun pub =>
         if pub.isEmpty then pub else Bytes.zeros 12 ++ (Keccak.hash pub).extract 12 32
-      | 2 => some (Digests.sha256 input)
+      | 2 => nativeCrypto 2 input
       | 3 => some (Bytes.zeros 12 ++ Digests.ripemd160 input)
       | 4 => some input
       | 5 => some (modexp input)

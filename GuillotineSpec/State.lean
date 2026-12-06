@@ -93,6 +93,35 @@ private def updateSlot (st : State) (a k : Nat) (change : Slot → Slot) : State
     { st with slots := st.slots.push (change old), journal := st.journal.push (.slot i old),
               slotIndex := st.slotIndex.insert (a,k) i }
 
+/-- Everything SLOAD and SSTORE need from one hash probe. -/
+structure Probe where
+  st : State
+  index : Nat
+  present : Bool
+  value : Nat
+  original : Nat
+  cold : Bool
+
+/-- Find the slot once. With `warm`, mark it accessed and report whether it was cold. -/
+def probeSlot (st : State) (a k : Nat) (warm : Bool) : Probe :=
+  match st.slotIndex[(a,k)]? with
+  | some i =>
+    let s := st.slots[i]!
+    if warm && !s.warm then
+      ⟨{ st with slots := st.slots.set! i { s with warm := true }, journal := st.journal.push (.slot i s) },
+       i, true, s.value, s.original, true⟩
+    else ⟨st, i, true, s.value, s.original, false⟩
+  | none =>
+    if warm then ⟨st.updateSlot a k fun r => { r with warm := true }, st.slots.size, true, 0, 0, true⟩
+    else ⟨st, 0, false, 0, 0, false⟩
+
+/-- Write a slot located by `probeSlot` without probing again. -/
+def storeAt (st : State) (present : Bool) (i a k v : Nat) : State :=
+  if present then
+    let old := st.slots[i]!
+    { st with slots := st.slots.set! i { old with value := v }, journal := st.journal.push (.slot i old) }
+  else st.updateSlot a k fun r => { r with value := v }
+
 def ofLists (accts : List (Nat × Account)) (storage : SlotMap) : State := Id.run do
   let mut st : State := {}
   for (a, v) in accts do

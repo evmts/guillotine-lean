@@ -37,7 +37,7 @@ def writeStep (fork : Fork) (stream : IO.FS.Stream) (seq : IO.Ref Nat) : Event �
   | .step fr st op cost => do
     let i ← seq.get
     seq.set (i+1)
-    let stack := fr.stack.map (fun w => "0x" ++ Hex.ofNat w.toNat)
+    let stack := fr.stack.toArray.map (fun w => "0x" ++ Hex.ofNat w.toNat)
     stream.putStrLn (Json.mkObj [
       ("step", toJson i), ("pc", toJson fr.pc), ("op", toJson op), ("opName", toJson (opName fork op)),
       ("gas", toJson fr.gas), ("gasCost", toJson cost), ("depth", toJson (fr.depth+1)),
@@ -81,9 +81,9 @@ def count (ref : IO.Ref Counters) : Event → IO Unit
   | .compileStart => do
     let start ← IO.monoNanosNow
     ref.modify fun c => {c with compileStart := start}
-  | .compileEnd schedule => do
+  | .compileEnd compiled => do
     let finish ← IO.monoNanosNow
-    ref.modify fun c => {c with promotions := c.promotions + 1, blocks := c.blocks + countBlocks schedule, compileNs := c.compileNs + finish - c.compileStart}
+    ref.modify fun c => {c with promotions := c.promotions + 1, blocks := c.blocks + compiled, compileNs := c.compileNs + finish - c.compileStart}
   | .jumpdestProof => ref.modify fun c => {c with proofs := c.proofs+1}
   | .precompile a => ref.modify fun c => {c with precompiles := inc c.precompiles a}
 
