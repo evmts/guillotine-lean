@@ -17,13 +17,14 @@ abbrev modulus : Nat := 2 ^ 256
 
 @[inline] def small (x : UInt64) : U256 := ⟨x, 0, 0, 0⟩
 @[inline] def ofNat (n : Nat) : U256 :=
-  ⟨UInt64.ofNat n, UInt64.ofNat (n / radix), UInt64.ofNat (n / radix ^ 2),
-    UInt64.ofNat (n / radix ^ 3)⟩
+  if n < radix then small n.toUInt64 else
+    ⟨n.toUInt64, (n >>> 64).toUInt64, (n >>> 128).toUInt64, (n >>> 192).toUInt64⟩
 
 instance (n : Nat) : OfNat U256 n := ⟨ofNat n⟩
 
 @[inline] def toNat (x : U256) : Nat :=
-  x.l0.toNat + radix * (x.l1.toNat + radix * (x.l2.toNat + radix * x.l3.toNat))
+  if x.l1 == 0 && x.l2 == 0 && x.l3 == 0 then x.l0.toNat
+  else x.l0.toNat + radix * (x.l1.toNat + radix * (x.l2.toNat + radix * x.l3.toNat))
 
 @[inline] def fits64 (x : U256) : Bool := (x.l1 ||| x.l2 ||| x.l3) == 0
 @[inline] def isZero (x : U256) : Bool := (x.l0 ||| x.l1 ||| x.l2 ||| x.l3) == 0
@@ -81,7 +82,8 @@ instance (n : Nat) : OfNat U256 n := ⟨ofNat n⟩
   ⟨x.l0 * a, l1, l2, x.l3 * a + mulHigh x.l2 a + bit (l2 < p2)⟩
 
 def mul (x y : U256) : U256 :=
-  if y.fits64 then mulLimb x y.l0
+  if x.fits64 && y.fits64 then ⟨x.l0 * y.l0, mulHigh x.l0 y.l0, 0, 0⟩
+  else if y.fits64 then mulLimb x y.l0
   else if x.fits64 then mulLimb y x.l0
   else
     let r0 := mulLimb x y.l0
@@ -131,9 +133,25 @@ private def divideLoop : Nat → U256 → U256 → U256 → U256 × U256
     let q' := left q 1
     divideLoop n (right d 1) {q' with l0 := q'.l0 ||| bit take} (if take then sub r d else r)
 
+/-- Divide two radix-2^32 digits using the incoming remainder. For a nonzero
+    32-bit divisor both partial dividends fit in a single machine register. -/
+@[inline] private def divLimb32 (x r d : UInt64) : UInt64 × UInt64 :=
+  let high := (r <<< 32) ||| (x >>> 32)
+  let low := ((high % d) <<< 32) ||| (x &&& 0xffffffff)
+  (((high / d) <<< 32) ||| (low / d), low % d)
+
+private def divSmall (x : U256) (d : UInt64) : U256 × U256 :=
+  let (q3,r3) := divLimb32 x.l3 0 d
+  let (q2,r2) := divLimb32 x.l2 r3 d
+  let (q1,r1) := divLimb32 x.l1 r2 d
+  let (q0,r0) := divLimb32 x.l0 r1 d
+  (⟨q0,q1,q2,q3⟩, small r0)
+
 def divRem (x y : U256) : U256 × U256 :=
   if y.isZero then (0, 0)
   else if x.fits64 && y.fits64 then (small (x.l0 / y.l0), small (x.l0 % y.l0))
+  else if y == 1 then (x, 0)
+  else if y.fits64 && y.l0 ≤ 0xffffffff then divSmall x y.l0
   else if ult x y then (0, x)
   else
     let k := clz64 y - clz64 x
@@ -214,17 +232,33 @@ def ternary? : Nat → Option (U256 → U256 → U256 → U256)
   | 0x09 => some mulmod
   | _ => none
 
+private theorem toNat_eq_limbs (x : U256) : x.toNat =
+    x.l0.toNat + radix * (x.l1.toNat + radix * (x.l2.toNat + radix * x.l3.toNat)) := by
+  unfold toNat
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    simp [h.1.1, h.1.2, h.2]
+  · rfl
+
 theorem toNat_lt (x : U256) : x.toNat < modulus := by
   have h0 := x.l0.toNat_lt
   have h1 := x.l1.toNat_lt
   have h2 := x.l2.toNat_lt
   have h3 := x.l3.toNat_lt
-  simp only [toNat, modulus, radix, Nat.reducePow] at *
+  simp only [toNat_eq_limbs, modulus, radix, Nat.reducePow] at *
   omega
 
 theorem toNat_ofNat (n : Nat) : (ofNat n).toNat = n % modulus := by
-  simp only [toNat, ofNat, UInt64.toNat_ofNat', modulus, radix, Nat.reducePow]
-  omega
+  rw [toNat_eq_limbs]
+  unfold ofNat
+  split
+  · rename_i h
+    simp only [small, Nat.toUInt64, UInt64.toNat_ofNat', UInt64.reduceToNat, Nat.mul_zero, Nat.add_zero,
+      modulus, radix, Nat.reducePow] at *
+    omega
+  · simp only [Nat.toUInt64, UInt64.toNat_ofNat', Nat.shiftRight_eq_div_pow, modulus, radix, Nat.reducePow]
+    omega
 
 private theorem carry_spec (a b : UInt64) (c : Bool) :
     (a+b+bit c).toNat + radix * (bit (carry a b c)).toNat = a.toNat+b.toNat+(bit c).toNat := by
@@ -246,7 +280,7 @@ theorem toNat_add (x y : U256) : (add x y).toNat = (x.toNat + y.toNat) % modulus
   have bounds := toNat_lt (add x y)
   simp only [bit, Bool.false_eq_true, ↓reduceIte, UInt64.add_zero, UInt64.reduceToNat, Nat.add_zero] at h0
   change (x.l0 + y.l0).toNat + radix * (bit c0).toNat = _ at h0
-  simp only [toNat, add, ←show carry x.l0 y.l0 false = c0 from rfl,
+  simp only [toNat_eq_limbs, add, ←show carry x.l0 y.l0 false = c0 from rfl,
     ←show carry x.l1 y.l1 c0 = c1 from rfl,
     ←show carry x.l2 y.l2 c1 = c2 from rfl, modulus, radix, Nat.reducePow] at *
   omega
@@ -271,7 +305,7 @@ theorem toNat_sub (x y : U256) : (sub x y).toNat = (x.toNat + modulus - y.toNat)
   have hy := toNat_lt y
   simp only [bit, Bool.false_eq_true, ↓reduceIte, UInt64.sub_zero, UInt64.reduceToNat, Nat.add_zero] at h0
   change (x.l0 - y.l0).toNat + y.l0.toNat = x.l0.toNat + radix * (bit b0).toNat at h0
-  simp only [toNat, sub, ←show borrow x.l0 y.l0 false = b0 from rfl,
+  simp only [toNat_eq_limbs, sub, ←show borrow x.l0 y.l0 false = b0 from rfl,
     ←show borrow x.l1 y.l1 b0 = b1 from rfl,
     ←show borrow x.l2 y.l2 b1 = b2 from rfl, modulus, radix, Nat.reducePow] at *
   omega

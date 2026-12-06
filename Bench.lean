@@ -74,7 +74,8 @@ structure Workload where
 private def prepare (j : Json) (mode : String) (raw : Bool) : Except String Workload := do
   let name ← (← j.getObjVal? "name").getStr?
   let forkName ← (← j.getObjVal? "hardfork").getStr?
-  let some fork := Fork.ofName forkName | throw s!"unknown hardfork {forkName}"
+  let canonicalFork := if forkName.toUpper == "PARIS" then "MERGE" else forkName.toUpper
+  let some fork := Fork.ofName canonicalFork | throw s!"unknown hardfork {forkName}"
   let tx ← j.getObjVal? "tx"
   let block ← j.getObjVal? "block"
   let origin ← num tx "caller"
@@ -91,8 +92,8 @@ private def prepare (j : Json) (mode : String) (raw : Bool) : Except String Work
     let code ← bytes account "code"
     accounts := (addr, {balance := ← numOr account "balance", nonce := ← numOr account "nonce", code : Account}) :: accounts
     if mode == "warm" && !raw && !code.isEmpty then
-      if !schedules.any (fun pair => pair.1 == code) then
-        schedules := (code, compileSchedule fork code) :: schedules
+      if !schedules.any (fun pair => pair.1 == (fork, code)) then
+        schedules := ((fork, code), compileSchedule fork code) :: schedules
     let slots := (account.getObjVal? "storage").toOption.getD (.arr #[])
     match slots with
     | .obj obj =>
@@ -103,7 +104,7 @@ private def prepare (j : Json) (mode : String) (raw : Bool) : Except String Work
     | _ => throw "invalid storage"
   let ctx : Ctx := {
     fork, schedules, tier := if raw then .tier0 else .adaptive, origin, coinbase, gasPrice := ← numOr tx "gas_price",
-    timestamp := ← numOr block "timestamp", number := ← numOr block "number", difficulty := 0,
+    timestamp := ← numOr block "timestamp", number := ← numOr block "number", difficulty := ← numOr block "difficulty",
     prevRandao := ← numOr block "prevrandao", gasLimit := ← num block "gas_limit",
     chainId := ← numOr block "chain_id", baseFee := ← numOr block "basefee", blobBaseFee := 1 }
   let mut pre := State.ofLists accounts storage
@@ -195,10 +196,10 @@ private def traced (mode : String) (profile : Bool) (w : Workload) (out : IO.FS.
     unless r == reference && r == (← result.get) do throw <| IO.userError "instrumentation changed the result"
     let c ← counters.get
     unless c.tier0 + c.tier1 == c.total do throw <| IO.userError "inconsistent opcode and dispatch counts"
-    out.putStrLn (Trace.profile c mode wall (fields w r)).compress
+    out.putStrLn (Trace.profile w.ctx.fork c mode wall (fields w r)).compress
   else
     let seq ← IO.mkRef 0
-    let r ← observed w (Trace.writeStep out seq)
+    let r ← observed w (Trace.writeStep w.ctx.fork out seq)
     out.putStrLn (Json.mkObj ((fields w r) ++ [("summary", toJson true), ("steps", toJson (← seq.get))])).compress
   out.flush
 

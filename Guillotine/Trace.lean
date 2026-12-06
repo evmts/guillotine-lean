@@ -26,19 +26,20 @@ private def opcodeNames : Array String := Id.run do
     for i in [:count] do names := names.set! (start+i) (stem ++ toString (base+i))
   return names
 
-def opName (op : Nat) := opcodeNames[op]!
+def opName (fork : Fork) (op : Nat) :=
+  if op == 0x44 && !fork.atLeast .merge then "DIFFICULTY" else opcodeNames[op]!
 
 def summary (name : String) (ok : Bool) (used : Nat) (out : Bytes) : List (String × Json) :=
   [("engine", toJson engine), ("workload", toJson name), ("success", toJson ok),
    ("gas_used", toJson used), ("output_hex", toJson (hexBytes out))]
 
-def writeStep (stream : IO.FS.Stream) (seq : IO.Ref Nat) : Event → IO Unit
+def writeStep (fork : Fork) (stream : IO.FS.Stream) (seq : IO.Ref Nat) : Event → IO Unit
   | .step fr st op cost => do
     let i ← seq.get
     seq.set (i+1)
     let stack := fr.stack.map (fun w => "0x" ++ Hex.ofNat w.toNat)
     stream.putStrLn (Json.mkObj [
-      ("step", toJson i), ("pc", toJson fr.pc), ("op", toJson op), ("opName", toJson (opName op)),
+      ("step", toJson i), ("pc", toJson fr.pc), ("op", toJson op), ("opName", toJson (opName fork op)),
       ("gas", toJson fr.gas), ("gasCost", toJson cost), ("depth", toJson (fr.depth+1)),
       ("stack", toJson stack), ("memSize", toJson fr.memory.size), ("refund", toJson st.refund.toNat),
       ("tier", toJson (0 : Nat))]).compress
@@ -80,9 +81,9 @@ def count (ref : IO.Ref Counters) : Event → IO Unit
   | .compileStart => do
     let start ← IO.monoNanosNow
     ref.modify fun c => {c with compileStart := start}
-  | .compileEnd n => do
+  | .compileEnd schedule => do
     let finish ← IO.monoNanosNow
-    ref.modify fun c => {c with promotions := c.promotions + 1, blocks := c.blocks + n, compileNs := c.compileNs + finish - c.compileStart}
+    ref.modify fun c => {c with promotions := c.promotions + 1, blocks := c.blocks + countBlocks schedule, compileNs := c.compileNs + finish - c.compileStart}
   | .jumpdestProof => ref.modify fun c => {c with proofs := c.proofs+1}
   | .precompile a => ref.modify fun c => {c with precompiles := inc c.precompiles a}
 
@@ -92,10 +93,10 @@ private def ranked (xs : List (String × Nat)) : Json :=
   let ordered := counts.toList.mergeSort fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 ≤ b.1)
   .arr <| (ordered.map fun (key, n) => Json.arr #[toJson key, toJson n]).toArray
 
-private def trigram (key : Nat) :=
-  String.intercalate "," [opName (key >>> 16), opName ((key >>> 8) &&& 255), opName (key &&& 255)]
+private def trigram (fork : Fork) (key : Nat) :=
+  String.intercalate "," [opName fork (key >>> 16), opName fork ((key >>> 8) &&& 255), opName fork (key &&& 255)]
 
-def profile (c : Counters) (mode : String) (wall : Nat) (result : List (String × Json)) : Json :=
+def profile (fork : Fork) (c : Counters) (mode : String) (wall : Nat) (result : List (String × Json)) : Json :=
   let op (i : Nat) := c.ops[i]!
   let pc := c.precompiles.toList.map fun (a,n) =>
     ("0x" ++ (if a < 16 then "0" else "") ++ Hex.ofNat a, toJson n)
@@ -110,8 +111,8 @@ def profile (c : Counters) (mode : String) (wall : Nat) (result : List (String �
     ("keccak_count", toJson (op 0x20)), ("call_count", toJson (op 0xf1 + op 0xf2 + op 0xf4 + op 0xfa)),
     ("create_count", toJson (op 0xf0 + op 0xf5)), ("log_count", toJson ((List.range 5).foldl (fun n i => n+op (0xa0+i)) 0)),
     ("precompile_calls", Json.mkObj pc),
-    ("top_opcodes", ranked ((List.range 256).map fun i => (opName i, op i))),
+    ("top_opcodes", ranked ((List.range 256).map fun i => (opName fork i, op i))),
     ("top_fusions", ranked c.fusions.toList),
-    ("top_trigrams", ranked (c.trigrams.toList.map fun (k,n) => (trigram k,n)))]
+    ("top_trigrams", ranked (c.trigrams.toList.map fun (k,n) => (trigram fork k,n)))]
 
 end Guillotine.Trace

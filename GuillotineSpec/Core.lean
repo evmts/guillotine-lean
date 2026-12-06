@@ -9,8 +9,7 @@ namespace Evm
 
 /-! ### Execution context -/
 
-/-- Block and transaction constants. `storage0` is storage at transaction start
-    (the "original" value of EIP-1283/2200 net metering). -/
+/-- Dispatch policy selected for all frames in a transaction. -/
 inductive Tier where
   | adaptive | tier0 | tier1
   deriving Repr, DecidableEq, Inhabited
@@ -31,8 +30,7 @@ structure Ctx where
   chainId : Nat
   baseFee : Nat
   blobBaseFee : Nat
-  storage0 : SlotMap := []
-  schedules : List (Bytes × Array UInt64) := []
+  schedules : List ((Fork × Bytes) × Array UInt64) := []
 
 structure Frame where
   code : Bytes

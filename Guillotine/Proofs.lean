@@ -75,7 +75,7 @@ private theorem scanTo_complete {code : Bytes} {pc dest : Nat} (path : Walk code
       have smaller : pc < dest := by omega
       simp only [scanTo, decide_eq_false (Nat.not_le_of_gt h),
                  decide_eq_false (by omega : ¬pc > dest), Bool.false_or, Bool.false_eq_true,
-                 if_false, beq_eq_false_iff_ne.mpr (Nat.ne_of_lt smaller)]
+                 ite_false, beq_eq_false_iff_ne.mpr (Nat.ne_of_lt smaller)]
       exact ih bound byte fuel (by omega)
 
 /-- Acceptance by the lazy runtime decoder exactly characterizes in-bounds

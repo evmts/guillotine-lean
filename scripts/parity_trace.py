@@ -76,7 +76,20 @@ def main():
             ops = [s["opName"] for s in nested if s["depth"] == depth]
             triples.update(",".join(ops[i:i+3]) for i in range(len(ops)-2))
         assert dict(p["top_trigrams"]) == triples, p
-    print("step traces and profiles passed for return, fusion, nested call, and precompile")
+        # EIP-4399 changed the block word and mnemonic at Paris.
+        fixture["accounts"] = [account(0x20, "0x6001440100")]
+        fixture["block"].update(difficulty=17, prevrandao=31)
+        for fork, mnemonic, word in [("LONDON", "DIFFICULTY", 17), ("Paris", "PREVRANDAO", 31)]:
+            fixture["hardfork"] = fork
+            path.write_text(json.dumps(fixture))
+            rows = [json.loads(s) for s in subprocess.check_output([*args, "--trace", "-"],
+                                                                  text=True).splitlines()]
+            assert rows[1]["op"] == 0x44 and rows[1]["opName"] == mnemonic
+            assert rows[2]["stack"] == ["0x1", hex(word)]
+            p = json.loads(subprocess.check_output([*args, "--trace-profile", "-"]))
+            assert dict(p["top_opcodes"])[mnemonic] == 1
+            assert dict(p["top_trigrams"])[f"PUSH1,{mnemonic},ADD"] == 1
+    print("step traces and profiles passed for return, fusion, nested calls, precompiles, and Paris")
 
 
 def compare_leader(binary, workload):
@@ -95,8 +108,10 @@ def compare_leader(binary, workload):
         if a.get("gasCost") != b.get("gasCost"):
             # Section 3 permits static cost or the exact total. Confirm a reported
             # expansion charge against the next pre-step gas reading in both VMs.
-            assert i+1 < len(left) and a["opName"] in ("MLOAD", "MSTORE", "MSTORE8", "RETURN"), (i,a,b)
-            assert b["gasCost"] == b["gas"] - right[i+1]["gas"], (i,a,b)
+            static = {"MLOAD": 3, "MSTORE": 3, "MSTORE8": 3}
+            assert i+1 < len(left) and a["gasCost"] == static.get(a["opName"]), (i,a,b)
+            assert a["depth"] == left[i+1]["depth"] == b["depth"] == right[i+1]["depth"], (i,a,b)
+            assert b["gasCost"] == b["gas"] - right[i+1]["gas"] == a["gas"] - left[i+1]["gas"], (i,a,b)
             dynamic.append((i,a["opName"],a.pop("gasCost"),b.pop("gasCost")))
         assert a == b, (i,a,b)
     a = json.loads(run("guillotine-cpp", binary, "--trace-profile"))

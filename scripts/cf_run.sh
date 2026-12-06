@@ -76,6 +76,7 @@ else
     done
   fi
   if [[ "$NEED_BENCH" == "1" ]]; then
+    python3 scripts/parity_trace.py
     python3 scripts/parity.py --samples 1
   fi
 fi

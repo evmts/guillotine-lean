@@ -36,18 +36,67 @@ theorem scanTo_sound {code : Bytes} {dest fuel pc : Nat} (atBoundary : Boundary 
         exact ⟨atBoundary, bounded, eq_of_beq ok⟩
       · exact ih (.next atBoundary bounded) ok
 
+/-- Each preceding candidate PUSH must end before the target. Only the
+    preceding 32 bytes can cover it. Returning false requests a full decode. -/
+private def clearWindow (code : Bytes) (dest : Nat) : Nat → Bool
+  | 0 => true
+  | n+1 => Bytecode.pushSize (Bytes.getZ code (dest-(n+1))) <= n && clearWindow code dest n
+
+private theorem clearWindow_spec {code : Bytes} {dest n : Nat}
+    (ok : clearWindow code dest n = true) {i : Nat} (h : i < n) :
+    Bytecode.pushSize (Bytes.getZ code (dest-(i+1))) ≤ i := by
+  induction n with
+  | zero => omega
+  | succ n ih =>
+    simp only [clearWindow, Bool.and_eq_true, decide_eq_true_eq] at ok
+    by_cases e : i = n
+    · simpa [e] using ok.1
+    · exact ih ok.2 (by omega)
+
+private theorem scan_clear {code : Bytes} {dest : Nat}
+    (win : clearWindow code dest (min dest 32) = true) (bound : dest < code.size)
+    (byte : Bytes.getZ code dest = 0x5b) (fuel pc : Nat) (prior : pc ≤ dest)
+    (enough : dest-pc < fuel) : scanTo code dest fuel pc = true := by
+  induction fuel generalizing pc with
+  | zero => omega
+  | succ fuel ih =>
+    have fits : pc < code.size := by omega
+    simp only [scanTo, decide_eq_false (Nat.not_le_of_gt fits),
+      decide_eq_false (Nat.not_lt_of_ge prior), Bool.false_or, Bool.false_eq_true, ite_false]
+    split
+    · rename_i same
+      simpa [eq_of_beq same] using byte
+    · rename_i diff
+      have ne : pc ≠ dest := by simpa using diff
+      have width : Bytecode.pushSize (Bytes.getZ code pc) ≤ 32 := by
+        unfold Bytecode.pushSize
+        split <;> omega
+      have nextFits : pc+1+Bytecode.pushSize (Bytes.getZ code pc) ≤ dest := by
+        by_cases far : dest-pc > 32
+        · omega
+        · have near := clearWindow_spec win (i := dest-pc-1) (by omega)
+          rw [show dest-(dest-pc-1+1) = pc by omega] at near
+          omega
+      exact ih _ nextFits (by omega)
+
 /-- Cold frames do no scanning until a taken jump targets a 0x5b byte. -/
 def lazyDest (code : Bytes) (dest : Nat) : Bool :=
-  Bytes.getZ code dest == 0x5b && scanTo code dest (dest + 1) 0
+  Bytes.getZ code dest == 0x5b &&
+    (clearWindow code dest (min dest 32) || scanTo code dest (dest+1) 0)
 
 theorem lazyDest_sound {code : Bytes} {dest : Nat} (ok : lazyDest code dest = true) :
-    Boundary code dest ∧ dest < code.size ∧ Bytes.getZ code dest = 0x5b :=
-  by
-  simp only [lazyDest, Bool.and_eq_true] at ok
-  exact scanTo_sound .start ok.2
+    Boundary code dest ∧ dest < code.size ∧ Bytes.getZ code dest = 0x5b := by
+  simp only [lazyDest, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at ok
+  obtain ⟨byte, fast | slow⟩ := ok
+  · have bound : dest < code.size := by
+      by_cases h : dest < code.size
+      · exact h
+      · simp [Bytes.getZ, h] at byte
+    exact scanTo_sound .start (scan_clear fast bound byte (dest+1) 0 (by omega) (by omega))
+  · exact scanTo_sound .start slow
 
 /-- Low byte of a schedule entry is the opcode. Bit 8 marks a valid instruction
-    start. The next byte identifies a fused handler, the fourth its immediate. -/
+    start. Bits 16..31 identify a fused handler, bits 32..39 its immediate. -/
 def compileSchedule (fork : Fork) (code : Bytes) : Array UInt64 := Id.run do
   let mut items := Array.replicate code.size (0 : UInt64)
   let mut pc := 0
@@ -57,9 +106,15 @@ def compileSchedule (fork : Fork) (code : Bytes) : Array UInt64 := Id.run do
     let second := Bytes.getZ code next
     let fusion := if op == 0x60 && next < code.size && Bytecode.isDefined fork second &&
       [0x01, 0x02, 0x03, 0x16, 0x17, 0x18, 0x56].contains second then second
+      else if op == 0x51 && second == 0x60 && Bytes.getZ code (pc+2) >= 192 &&
+          Bytes.getZ code (pc+3) == 0x1d && fork.atLeast .constantinople then 0x100
+      else if op == 0x80 && second == 0x91 && Bytes.getZ code (pc+2) == 0x01 then 0x101
+      else if op == 0x80 && second == 0x91 && Bytes.getZ code (pc+2) == 0x02 then 0x102
+      else if op >= 0x80 && op <= 0x8f && second == 0x01 && Bytes.getZ code (pc+2) == 0x51 then 0x103
       else if op == 0x50 && next < code.size && second == 0x50 then 0x50 else 0
-    let imm := if op == 0x60 then Bytes.getZ code (pc + 1) else 0
-    items := items.set! pc ((op + 256 + fusion * 65536 + imm * 16777216).toUInt64)
+    let imm := if fusion == 0x100 then Bytes.getZ code (pc+2) else if fusion == 0x103 then op-0x80
+               else if op == 0x60 then Bytes.getZ code (pc + 1) else 0
+    items := items.set! pc ((op + 256 + fusion * 65536 + imm * 4294967296).toUInt64)
     pc := next
   return items
 /-- Count basic blocks in an already decoded schedule for the instrumented pass. -/

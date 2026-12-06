@@ -1,6 +1,7 @@
 import Guillotine
 import Guillotine.U256Tests
 import Guillotine.TrieTests
+import Guillotine.TransactionTests
 
 open Guillotine GuillotineSpec Evm
 
@@ -21,6 +22,7 @@ private def execute (code : String) (gas : Nat) (tier := Tier.adaptive)
 def main : IO Unit := do
   U256Tests.run
   TrieTests.run
+  TransactionTests.run
   for tier in [Tier.tier0,.tier1,.adaptive] do
     let (o,_) := execute "600360040160005260206000f3" 100 tier
     expect "add, memory, return" (o.status == .success && o.gasLeft == 76 && Bytes.toNat o.output == 7)
@@ -38,6 +40,19 @@ def main : IO Unit := do
     expect "memory expansion exact gas" (o.status == .success && o.gasLeft == 0 && o.output.size == 32)
     let (o,_) := execute "600060006000f05f5260205ff3" 100000 tier
     expect "CREATE" (o.status == .success && Bytes.toNat o.output == createAddress 0x1000 0 ByteArray.empty none)
+  -- Each fusion must match its logical opcodes, including every intermediate
+  -- out-of-gas boundary, stack overflow during DUP/PUSH and memory expansion.
+  for bytes in ["60038091015f5260205ff3", "600360048091025f5260205ff3",
+                "60805f535f5160c01d5f5260205ff3", "60805f535f5160ff1d5f5260205ff3",
+                "60208001515f5260205ff3"] do
+    for gas in [:70] do
+      let (raw,_) := execute bytes gas .tier0
+      let (opt,_) := execute bytes gas .tier1
+      expect "tier agreement at gas boundaries" (raw.status == opt.status && raw.gasLeft == opt.gasLeft &&
+        raw.output == opt.output)
+  let overflow := String.join (List.replicate 1024 "5f") ++ "60010100"
+  for tier in [Tier.tier0,.tier1] do
+    expect "fusion rejects intermediate stack overflow" ((execute overflow 10000 tier).1.status == .failure)
   let s := State.ofLists [(1,{balance := 50})] [((1,1),99)]
   let before := s.checkpoint
   let s := (((s.warmSlot 1 1).sstore 1 1 0).tstore 1 1 3).setBalance 1 10
