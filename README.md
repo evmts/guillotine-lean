@@ -38,11 +38,113 @@ NEED_BENCH=1 ./scripts/cf_run.sh 'lake exe guillotine-lean-bench --workload /tmp
 
 ## Proofs
 
-The Lean kernel checks these properties, and `scripts/check_proofs.sh` fails the build on `sorry`, on any axiom beyond `propext`, `Classical.choice` and `Quot.sound`, and on `unsafe` or `implemented_by` escape hatches:
+All **73 public theorems** (105 user-written theorems total; 236 kernel theorem declarations and 752 definitions across `Guillotine` and `GuillotineSpec`) are checked directly by the Lean 4.35.0 kernel under [`warningAsError := true` and 11 active linters](lakefile.lean#L7-L20), with zero `sorry`, zero custom axioms, zero `native_decide`/`bv_decide`, and zero `unsafe`/`implemented_by` escape hatches.
 
-- Four-limb addition and subtraction agree with arithmetic modulo 2²⁵⁶ ([word arithmetic](Guillotine/U256.lean)).
-- The lazy JUMPDEST checker accepts exactly in-bounds instructions at decoder boundaries. This covers the machine-word 32-byte window and the anchored local proof ([analysis](Guillotine/Analysis.lean), [interpreter invariants](Guillotine/Proofs.lean)).
-- One unsigned range check justifies every unchecked stack, memory and code access in the loop ([index bounds](Guillotine/Unchecked.lean), [stack](Guillotine/Stack.lean)).
-- Successful result pushes respect the 1,024-word limit and deduct their gas charge.
+### Verified properties
 
-The theorems do not yet cover the fused handlers or the tag table's contents. The state tests in four modes and differential unit tests check those.
+| Domain | Key theorems (links to source) | What is proved |
+| --- | --- | --- |
+| **Four-limb `U256` arithmetic & fast paths** | [`toNat_add`](Guillotine/U256.lean#L318-L332), [`toNat_sub`](Guillotine/U256.lean#L342-L357), [`toNat_mulHigh`](Guillotine/U256.lean#L664-L753), [`toNat_mulWide`](Guillotine/U256.lean#L858-L950), [`toNat_mul`](Guillotine/U256.lean#L954-L1002), [`mul_eq_mulWide`](Guillotine/U256.lean#L1004-L1005), [`toNat_addReduced`](Guillotine/U256.lean#L1008-L1025) | Four-limb addition, subtraction, 64×64→128-bit `mulHigh`, full 256×256 `mul` (including all `fits64` fast paths), and overflow-free `addReduced` agree with arithmetic modulo 2²⁵⁶ / `n`. |
+| **Bitwise, comparisons & spec equivalence** | [`toNat_bnot`](Guillotine/U256.lean#L550-L554), [`toNat_band`](Guillotine/U256.lean#L609-L622), [`toNat_bor`](Guillotine/U256.lean#L624-L637), [`toNat_bxor`](Guillotine/U256.lean#L639-L652), [`ult_iff`](Guillotine/U256.lean#L459-L493), [`slt_iff`](Guillotine/U256.lean#L503-L532), [`u256_add_eq_spec`..`u256_isZero_eq_spec`](Guillotine/Proofs.lean#L89-L178) | Runtime `U256` operations (`add`, `sub`, `mul`, `neg`, `abs`, `bnot`, `band`, `bor`, `bxor`, `ult`, `slt`, `eq`, `isZero`) match the Yellow Paper `GuillotineSpec.Word256` specification bit-for-bit. |
+| **Lazy JUMPDEST & tag-table soundness** | [`scanTo_sound`](Guillotine/Analysis.lean#L20-L41), [`lazyDest_sound`](Guillotine/Analysis.lean#L235-L253), [`valid_jump_iff`](Guillotine/Proofs.lean#L79-L85), [`TagsJumpSound`](Guillotine/Analysis.lean#L378-L381), [`fusionAt_high_bit_zero`](Guillotine/Analysis.lean#L432-L435), [`compileFrom_tags_sound`](Guillotine/Analysis.lean#L464-L520), [`arrive_sound`](Guillotine/Analysis.lean#L524-L568), [`jumpTo_sound`](Guillotine/Proofs.lean#L241-L256) | `lazyDest` is both sound and complete for in-bounds instruction-boundary `0x5b` bytes (including truncated `PUSH` data); fusion IDs (`0..14`) never forge the `0x80` JUMPDEST bit; `compileFrom`, `arrive`, and `jumpTo` preserve `TagsJumpSound` and only take kernel-valid jumps. |
+| **Unchecked array bounds, stack & memory** | [`toUSize_toNat_le`](Guillotine/Unchecked.lean#L7-L10), [`lt_of_lt_toUSize`](Guillotine/Unchecked.lean#L13-L14), [`window_lt`](Guillotine/Unchecked.lean#L18-L31), [`size_uset`](Guillotine/Stack.lean#L35-L38), [`size_push`..`size_toArray`](Guillotine/Stack.lean#L80-L95), [`loadWordFast_eq_loadWord`](Guillotine/Memory.lean#L122-L127), [`size_storeByte`..`size_storeLimbsU`](Guillotine/Memory.lean#L155-L169) | One unsigned range check justifies every unchecked `uget`/`uset` window in the hot loop; in-place stack and 32-byte memory stores preserve slab lengths; `loadWordFast` matches `loadWord`; oversized `CALLDATALOAD` offsets return zero. |
+| **Gas, memory expansion, refunds & step invariants** | [`pushWord_invariants`](Guillotine/Proofs.lean#L8-L19), [`forwarded_le`](Guillotine/Proofs.lean#L22-L31), [`memoryCost_mono`](Guillotine/Proofs.lean#L183-L188), [`memoryExpansionGas_additive`](Guillotine/Proofs.lean#L196-L214), [`refundCap_bounds`](Guillotine/Proofs.lean#L217-L220), [`applyRefund_le_gasLimit`](Guillotine/Proofs.lean#L223-L225), [`pushResult_invariants`](Guillotine/Proofs.lean#L228-L231), [`pushConst_invariants`](Guillotine/Proofs.lean#L234-L237) | Successful result pushes respect the 1,024-word stack limit and deduct their exact gas charge; EIP-150 forwarded gas never exceeds available gas; quadratic memory expansion gas is monotone and telescopes additively; EIP-3529/pre-London refunds never exceed the counter, fraction cap, or transaction gas limit. |
+
+### Selected proof examples
+
+**Overflow-free modular addition (`ADDMOD` core)** — [`Guillotine/U256.lean#L1008-L1025`](Guillotine/U256.lean#L1008-L1025):
+
+```lean
+/-- Overflow-free modular addition for operands already reduced below `n`. -/
+theorem toNat_addReduced {x y n : U256} (hx : x.toNat < n.toNat) (hy : y.toNat < n.toNat) :
+    (addReduced x y n).toNat = (x.toNat + y.toNat) % n.toNat := by
+  have hn := toNat_lt n
+  unfold addReduced
+  have hgap : (sub n y).toNat = n.toNat - y.toNat := by
+    rw [toNat_sub]
+    have : n.toNat + modulus - y.toNat = (n.toNat - y.toNat) + modulus := by omega
+    rw [this, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+  by_cases hlt : ult x (sub n y) = true
+  · have hlt' := (ult_iff x (sub n y)).mp hlt
+    rw [hgap] at hlt'
+    simp only [hlt, ↓reduceIte, toNat_add]
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  · have hge : ¬ x.toNat < n.toNat - y.toNat := fun h => hlt ((ult_iff x (sub n y)).mpr (by omega))
+    simp only [Bool.eq_false_iff.mpr hlt, Bool.false_eq_true, ↓reduceIte, toNat_sub, hgap]
+    have hsum : x.toNat + y.toNat = (x.toNat - (n.toNat - y.toNat)) + n.toNat := by omega
+    have hsub : x.toNat + modulus - (n.toNat - y.toNat) = (x.toNat - (n.toNat - y.toNat)) + modulus := by omega
+    rw [hsub, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega), hsum, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+```
+
+**Lazy JUMPDEST soundness and completeness** — [`Guillotine/Proofs.lean#L79-L85`](Guillotine/Proofs.lean#L79-L85):
+
+```lean
+/-- Acceptance by the lazy runtime decoder exactly characterizes in-bounds
+    JUMPDEST instructions, including code ending in truncated PUSH data. -/
+theorem valid_jump_iff {code : Bytes} {dest : Nat} : lazyDest code dest = true ↔
+    Boundary code dest ∧ dest < code.size ∧ Bytes.getZ code dest = 0x5b := by
+  constructor
+  · exact lazyDest_sound
+  · rintro ⟨valid, bound, byte⟩
+    have found := scanTo_complete (walkFromStart valid) bound byte (dest+1) (by omega)
+    simp [lazyDest, byte, found]
+```
+
+**Taken-jump tag-table preservation** — [`Guillotine/Proofs.lean#L241-L256`](Guillotine/Proofs.lean#L241-L256) (backed by [`compileFrom_tags_sound`](Guillotine/Analysis.lean#L464-L520) and [`arrive_sound`](Guillotine/Analysis.lean#L524-L568)):
+
+```lean
+/-- Any taken `jumpTo` step from a sound tag table lands on a kernel-valid in-bounds
+    JUMPDEST boundary and preserves `TagsJumpSound`. -/
+theorem jumpTo_sound (ctx : Ctx) (fr next : Frame) (st st' : State)
+    (cost dest : Nat) (rest : Stack)
+    (htags : TagsJumpSound fr.code fr.tags)
+    (h : jumpTo ctx fr st cost dest rest = .next next st') :
+    Boundary fr.code next.pc ∧ next.pc < fr.code.size ∧ Bytes.getZ fr.code next.pc = 0x5b ∧
+    next.pc = dest ∧ TagsJumpSound fr.code next.tags := by
+  unfold jumpTo at h
+  have ⟨hsound, hok_valid⟩ := arrive_sound (fl := fr.flags ctx.flags) (dest := dest) htags
+  by_cases hok : (arrive (fr.flags ctx.flags) fr.code fr.tags dest).ok = true
+  · simp only [hok, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+    cases h
+    have ⟨hb, hlt, hop⟩ := hok_valid hok
+    exact ⟨hb, hlt, hop, rfl, hsound⟩
+  · have hokF : (arrive (fr.flags ctx.flags) fr.code fr.tags dest).ok = false := Bool.eq_false_iff.mpr hok
+    simp only [hokF, Bool.not_false, ↓reduceIte, failWith] at h
+    cases h
+```
+
+**Quadratic memory expansion telescoping** — [`Guillotine/Proofs.lean#L196-L214`](Guillotine/Proofs.lean#L196-L214):
+
+```lean
+/-- Sequential memory expansions telescope cleanly into a single expansion. -/
+theorem memoryExpansionGas_additive {a b c : Nat} (hab : a ≤ b) (hbc : b ≤ c) :
+    Gas.memoryExpansionGas a b + Gas.memoryExpansionGas b c = Gas.memoryExpansionGas a c := by
+  unfold Gas.memoryExpansionGas
+  have hwab : Gas.words a ≤ Gas.words b := by unfold Gas.words; omega
+  have hwbc : Gas.words b ≤ Gas.words c := by unfold Gas.words; omega
+  have hcab : Gas.memoryCost (Gas.words a) ≤ Gas.memoryCost (Gas.words b) := memoryCost_mono hwab
+  have hcbc : Gas.memoryCost (Gas.words b) ≤ Gas.memoryCost (Gas.words c) := memoryCost_mono hwbc
+  by_cases h1 : b ≤ a <;> by_cases h2 : c ≤ b
+  · have h3 : c ≤ a := by omega
+    simp only [h1, h2, h3, ↓reduceIte, Nat.add_zero]
+  · have hba : b = a := by omega
+    subst hba
+    simp only [Nat.le_refl, h2, ↓reduceIte, Nat.zero_add]
+  · have hcb : c = b := by omega
+    subst hcb
+    simp only [h1, Nat.le_refl, ↓reduceIte, Nat.add_zero]
+  · have h3 : ¬ c ≤ a := by omega
+    simp only [h1, h2, h3, ↓reduceIte]
+    omega
+```
+
+### Mechanical proof enforcement
+
+Proof standards follow the Trail of Bits [`writing-lean-proofs`](.agents/skills/writing-lean-proofs/SKILL.md) skill and are enforced mechanically by [`scripts/check_proofs.sh`](scripts/check_proofs.sh) on every Cloudflare verification run:
+
+1. **Compiler & linter gate ([`lakefile.lean`](lakefile.lean#L7-L20))**: `warningAsError := true` plus 11 Lean 4.35 core and extra linters (`unusedVariables`, `unusedSimpArgs`, `deprecated`, `unnecessarySimpa`, `unnecessaryRwa`, `unusedRCasesPattern`, `tactic.unusedName`, `extra.unreachableTactic`, `extra.dupNamespace`, `extra.unusedDecidableInType`, `loopingSimpArgs`).
+2. **Comment-aware static hygiene ([`scripts/check_lean_hygiene.py`](scripts/check_lean_hygiene.py))**: rejects `sorry`, `admit`, `axiom`, `native_decide`, `bv_decide`, `@[implemented_by]`, `unsafe`, `unsafeCast`, `lcProof`, unscoped `set_option`, undocumented heartbeat/recursion bumps, and stray `#eval`/`#check`/`#print` commands (tested by [`scripts/test_check_lean_hygiene.py`](scripts/test_check_lean_hygiene.py)).
+3. **Kernel axiom & vacuity audit ([`GuillotineLint/AxiomCheck.lean`](GuillotineLint/AxiomCheck.lean))**: runs `Lean.collectAxioms` over every declaration in `Guillotine` and `GuillotineSpec`, verifying only `[propext, Classical.choice, Quot.sound]` plus explicit required-module, 35 flagship-theorem, and minimum-declaration-count vacuity anchors.
+4. **Prove-it-can-fail gate tests ([`scripts/test_lean_gates.py`](scripts/test_lean_gates.py))**: 10 negative/near-miss Lean 4.35 tests confirming that direct `sorry`, transitive `sorry`, custom `axiom`, `native_decide`, `bv_decide`, deprecated lemmas, unused `simp` args, unreachable tactics, and unused variables all fail the gates while clean kernel proofs pass.
+
+The theorems do not yet cover the fused handler execution bodies in [`Guillotine/Hot.lean`](Guillotine/Hot.lean), `Bytes.zeros` table allocation, or the full multi-opcode interpreter loop. The 66,652 EEST state tests in four modes and differential unit tests check those.

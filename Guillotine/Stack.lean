@@ -77,9 +77,22 @@ def shrink (s : Stack) (n : Nat) : Stack := ⟨s.data, min n s.size⟩
 
 def toArray (s : Stack) : Array U256 := (Array.range s.size).map s.get
 
-theorem size_push (s : Stack) (w : U256) : (s.push w).size = s.size + 1 := rfl
+@[simp] theorem size_push (s : Stack) (w : U256) : (s.push w).size = s.size + 1 := rfl
+
+@[simp] theorem size_set (s : Stack) (i : Nat) (w : U256) : (s.set i w).size = s.size := by
+  unfold set
+  split <;> rfl
+
+@[simp] theorem size_shrink (s : Stack) (n : Nat) : (s.shrink n).size = min n s.size := rfl
 
 theorem size_shrink_le (s : Stack) (n : Nat) : (s.shrink n).size ≤ n := Nat.min_le_left _ _
+
+theorem get_oob (s : Stack) (i : Nat) (h : s.size ≤ i) : s.get i = 0 := by
+  unfold get
+  simp only [Nat.not_lt_of_ge h, ↓reduceIte]
+
+@[simp] theorem size_toArray (s : Stack) : s.toArray.size = s.size := by
+  simp [toArray]
 
 end Stack
 end Guillotine

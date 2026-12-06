@@ -2,6 +2,22 @@ import Lake
 open Lake DSL
 
 package guillotine where
+  -- Trail of Bits `writing-lean-proofs` mechanical linter enforcement:
+  -- enable all 11 Lean 4.35 core/extra linters and treat every warning as an error.
+  leanOptions := #[
+    ⟨`warningAsError, true⟩,
+    ⟨`linter.unusedVariables, true⟩,
+    ⟨`linter.unusedSimpArgs, true⟩,
+    ⟨`linter.deprecated, true⟩,
+    ⟨`linter.unnecessarySimpa, true⟩,
+    ⟨`linter.unnecessaryRwa, true⟩,
+    ⟨`linter.unusedRCasesPattern, true⟩,
+    ⟨`linter.tactic.unusedName, true⟩,
+    ⟨`linter.extra.unreachableTactic, true⟩,
+    ⟨`linter.extra.dupNamespace, true⟩,
+    ⟨`linter.extra.unusedDecidableInType, true⟩,
+    ⟨`linter.loopingSimpArgs, true⟩
+  ]
   moreLeancArgs := #["-O3", "-march=x86-64-v3", "-fno-slp-vectorize", "-Wno-ignored-attributes", "-include", (__dir__ / "native" / "float_bits.h").toString]
   moreLinkArgs := #["-L/opt/evm-deps/lib", "-lckzg", "-lblst", "-lsecp256k1",
     "-lmcl", "-lcrypto", "-lgmp", "/usr/lib/x86_64-linux-gnu/libstdc++.so.6", "-lpthread", "-lm"]
@@ -15,6 +31,9 @@ target precompileO pkg : System.FilePath := do
 lean_lib GuillotineSpec
 @[default_target] lean_lib Guillotine where
   moreLinkObjs := #[precompileO]
+
+-- Repository-wide kernel axiom & vacuity audit (`Lean.collectAxioms` over every declaration).
+lean_lib GuillotineLint
 
 lean_exe «guillotine-lean-eest» where
   root := `Eest

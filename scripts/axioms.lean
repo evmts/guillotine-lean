@@ -1,22 +1,22 @@
-import Guillotine
+import GuillotineLint
 
-/-! Prints the axioms behind every public theorem. `scripts/check_proofs.sh`
-    fails on `sorryAx` and on any axiom outside Lean's three standard ones. -/
+/-! Reports the exact axiom audit count across every declaration in `Guillotine`
+    and `GuillotineSpec`. The kernel-level check itself executes on import of
+    `GuillotineLint.AxiomCheck` (`#guillotine_lean_axiom_audit`). -/
 
-open Guillotine
-
-#print axioms U256.toNat_lt
-#print axioms U256.toNat_ofNat
-#print axioms U256.toNat_add
-#print axioms U256.toNat_sub
-#print axioms toUSize_toNat_le
-#print axioms lt_of_lt_toUSize
-#print axioms window_lt
-#print axioms Stack.size_uset
-#print axioms Stack.size_push
-#print axioms Stack.size_shrink_le
-#print axioms scanTo_sound
-#print axioms lazyDest_sound
-#print axioms Proofs.valid_jump_iff
-#print axioms Proofs.pushWord_invariants
-#print axioms Proofs.forwarded_le
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  let mut thms : Nat := 0
+  let mut defs : Nat := 0
+  for (name, cinfo) in env.constants.map₁.toList do
+    if name.isInternal then
+      continue
+    let root := name.getRoot.toString
+    if root != "Guillotine" && root != "GuillotineSpec" then
+      continue
+    match cinfo with
+    | .thmInfo _ => thms := thms + 1
+    | .defnInfo _ => defs := defs + 1
+    | _ => pure ()
+  IO.println s!"axiom-audit: OK ({thms} theorems and {defs} definitions checked; standard axioms only)"

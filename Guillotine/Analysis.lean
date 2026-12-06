@@ -65,12 +65,12 @@ private theorem byteAtU_toNat (a : ByteArray) (j : USize) (hs : a.size < 4294967
   unfold byteAtU Bytes.getZ
   by_cases h : j < a.usize
   · have hn : j.toNat < a.size := lt_of_lt_toUSize h
-    rw [dif_pos h, dif_pos hn]
-    first | rfl | (cases a; rfl)
+    rw [dite_eq_left h, dite_eq_left hn]
+    rfl
   · have hn : ¬ j.toNat < a.size := by
       intro lt
       exact h (USize.lt_iff_toNat_lt.mpr (by omega))
-    rw [dif_neg h, dif_neg hn]
+    rw [dite_eq_right h, dite_eq_right hn]
     rfl
 
 /-- The same window test on machine words: `thr` is the smallest opcode whose
@@ -175,14 +175,14 @@ private theorem scan_clear {code : Bytes} {dest : Nat}
 /-- A clear window places `q` on the decoder's path from any earlier boundary. -/
 private theorem boundary_of_clear {code : Bytes} {q : Nat}
     (win : clearAt code q = true) (bound : q < code.size)
-    (fuel pc : Nat) (start : Boundary code pc) (prior : pc ≤ q) (enough : q-pc < fuel) :
+    (fuel pc : Nat) (atBoundary : Boundary code pc) (prior : pc ≤ q) (enough : q-pc < fuel) :
     Boundary code q := by
   induction fuel generalizing pc with
   | zero => omega
   | succ fuel ih =>
     by_cases same : pc = q
     · subst same
-      exact start
+      exact atBoundary
     · have fits : pc < code.size := by omega
       have width : Bytecode.pushSize (Bytes.getZ code pc) ≤ 32 := by
         unfold Bytecode.pushSize
@@ -193,7 +193,7 @@ private theorem boundary_of_clear {code : Bytes} {q : Nat}
         · have near := clearAt_spec win (i := q-pc-1) (by omega)
           rw [show q-(q-pc-1+1) = pc by omega] at near
           omega
-      exact ih _ (.next start fits) nextFits (by omega)
+      exact ih _ (.next atBoundary fits) nextFits (by omega)
 
 /-- Nearest offset at or below `q` whose window is clear, trying `fuel` offsets.
     Immediate bytes that resemble PUSH opcodes defeat the window at the target
@@ -370,5 +370,201 @@ structure Arrival where
       ⟨tags, true, !known, blocks⟩
     else ⟨tags.set! dest (0x80 ||| visits), true, !known, 0⟩
   else ⟨tags.set! dest 0xC0, true, !known, 0⟩
+
+/-! ### Tag-table JUMPDEST soundness proofs -/
+
+/-- Every entry in `tags` whose proven-JUMPDEST bit (`0x80`) is set corresponds to a
+    kernel-valid in-bounds `0x5b` instruction boundary in `code`. -/
+def TagsJumpSound (code tags : ByteArray) : Prop :=
+  tags.size = code.size ∧
+  ∀ pc, (tags.get! pc &&& 0x80) ≠ 0 →
+    Boundary code pc ∧ pc < code.size ∧ Bytes.getZ code pc = 0x5b
+
+private theorem size_set!_ba (a : ByteArray) (i : Nat) (v : UInt8) :
+    (a.set! i v).size = a.size := by
+  cases a
+  simp [ByteArray.set!, ByteArray.size]
+
+private theorem get!_set!_ba (a : ByteArray) (i j : Nat) (v : UInt8) :
+    (a.set! i v).get! j = if j = i ∧ i < a.size then v else a.get! j := by
+  cases a with
+  | mk d =>
+    unfold ByteArray.set! ByteArray.get! Array.set! Array.setIfInBounds
+    simp only [ByteArray.size]
+    by_cases hi : i < d.size
+    · simp only [hi, ↓reduceDIte, and_true]
+      by_cases hj : j < d.size
+      · have hj' : j < (d.set i v).size := by simpa using hj
+        rw [getElem!_pos (d.set i v) j hj', getElem!_pos d j hj]
+        by_cases hji : j = i
+        · subst hji
+          simp
+        · simp only [hji, ↓reduceIte]
+          rw [Array.getElem_set]
+          simp only [Ne.symm hji, ↓reduceIte]
+      · have hj' : ¬ j < (d.set i v).size := by simpa using hj
+        have hne : j ≠ i := fun h => hj (h ▸ hi)
+        rw [getElem!_neg (d.set i v) j hj', getElem!_neg d j hj]
+        simp only [hne, ↓reduceIte]
+    · simp only [hi, ↓reduceDIte, and_false, ↓reduceIte]
+
+private theorem get!_toNat_eq_getZ (code : ByteArray) (pc : Nat) :
+    (code.get! pc).toNat = Bytes.getZ code pc := by
+  cases code with
+  | mk d =>
+    unfold ByteArray.get! Bytes.getZ
+    by_cases h : pc < d.size
+    · have h' : pc < (ByteArray.mk d).size := h
+      simp only [h', ↓reduceDIte]
+      rw [getElem!_pos d pc h]
+      rfl
+    · have h' : ¬ pc < (ByteArray.mk d).size := h
+      simp only [h', ↓reduceDIte]
+      rw [getElem!_neg d pc h]
+      rfl
+
+private theorem ite_and80_eq_zero {p : Prop} [Decidable p] {a b : UInt8}
+    (ha : (a &&& 0x80) = 0) (hb : (b &&& 0x80) = 0) :
+    ((if p then a else b) &&& 0x80) = 0 := by
+  split <;> assumption
+
+/-- No fusion identifier (`0..14`) ever sets the proven-JUMPDEST bit (`0x80`). -/
+theorem fusionAt_high_bit_zero (shifts : Bool) (code : ByteArray) (pc : Nat) :
+    (fusionAt shifts code pc &&& 0x80) = 0 := by
+  unfold fusionAt
+  repeat (first | apply ite_and80_eq_zero | rfl)
+
+private theorem tagsJumpSound_set_fusion {code tags : ByteArray} (h : TagsJumpSound code tags)
+    {pc : Nat} {f : UInt8} (hf : (f &&& 0x80) = 0) :
+    TagsJumpSound code (tags.set! pc f) := by
+  refine ⟨by rw [size_set!_ba, h.1], ?_⟩
+  intro q hq
+  rw [get!_set!_ba] at hq
+  by_cases hcond : q = pc ∧ pc < tags.size
+  · rw [ite_eq_left hcond] at hq
+    exact absurd hf hq
+  · rw [ite_eq_right hcond] at hq
+    exact h.2 q hq
+
+private theorem tagsJumpSound_set_jumpdest {code tags : ByteArray} (h : TagsJumpSound code tags)
+    {pc : Nat} (hb : Boundary code pc) (hlt : pc < code.size) (hop : Bytes.getZ code pc = 0x5b)
+    (v : UInt8) :
+    TagsJumpSound code (tags.set! pc v) := by
+  refine ⟨by rw [size_set!_ba, h.1], ?_⟩
+  intro q hq
+  rw [get!_set!_ba] at hq
+  by_cases hcond : q = pc ∧ pc < tags.size
+  · obtain ⟨rfl, _⟩ := hcond
+    exact ⟨hb, hlt, hop⟩
+  · rw [ite_eq_right hcond] at hq
+    exact h.2 q hq
+
+/-- Forward region compilation preserves `TagsJumpSound`: it sets bit `0x80` only at
+    proven in-bounds `0x5b` instruction boundaries, and fusion tags never forge `0x80`. -/
+theorem compileFrom_tags_sound (shifts all : Bool) (code : ByteArray) (fuel : Nat) :
+    ∀ (tags : ByteArray) (pc : Nat) (first : Bool) (blocks : Nat),
+      TagsJumpSound code tags → Boundary code pc →
+      TagsJumpSound code (compileFrom shifts all code fuel tags pc first blocks).1 := by
+  induction fuel with
+  | zero =>
+    intro tags _ _ _ h _
+    exact h
+  | succ fuel ih =>
+    intro tags pc first blocks h hpc
+    unfold compileFrom
+    split
+    · exact h
+    · rename_i hlt_not
+      have hlt : pc < code.size := by omega
+      dsimp only
+      split
+      · rename_i hop
+        have hgetZ : Bytes.getZ code pc = 0x5b := by
+          rw [← get!_toNat_eq_getZ, eq_of_beq hop]
+          rfl
+        have hstep : Boundary code (pc + 1) := by
+          have hps : Bytecode.pushSize (Bytes.getZ code pc) = 0 := by rw [hgetZ]; decide
+          simpa [hps] using Boundary.next hpc hlt
+        split
+        · exact h
+        · exact ih _ _ _ _ (tagsJumpSound_set_jumpdest h hpc hlt hgetZ _) hstep
+      · have htags' : TagsJumpSound code
+            (if fusionAt shifts code pc == 0 then tags else tags.set! pc (fusionAt shifts code pc)) := by
+          split
+          · exact h
+          · exact tagsJumpSound_set_fusion h (fusionAt_high_bit_zero shifts code pc)
+        split
+        · exact htags'
+        · have hstep : Boundary code (pc + 1 +
+              (if 0x60 ≤ code.get! pc && code.get! pc ≤ 0x7f then (code.get! pc - 0x5f).toNat else 0)) := by
+            have hps : (if 0x60 ≤ code.get! pc && code.get! pc ≤ 0x7f then (code.get! pc - 0x5f).toNat else 0) =
+                Bytecode.pushSize (Bytes.getZ code pc) := by
+              rw [← get!_toNat_eq_getZ]
+              unfold Bytecode.pushSize
+              by_cases hlo : (0x60 : UInt8) ≤ code.get! pc <;> by_cases hhi : code.get! pc ≤ (0x7f : UInt8)
+              · have hlo' : 0x60 ≤ (code.get! pc).toNat := UInt8.le_iff_toNat_le.mp hlo
+                have hhi' : (code.get! pc).toNat ≤ 0x7f := UInt8.le_iff_toNat_le.mp hhi
+                have h5f : (0x5f : UInt8).toNat = 95 := rfl
+                have hsub : (code.get! pc - 0x5f).toNat = (code.get! pc).toNat - 0x5f :=
+                  UInt8.toNat_sub_of_le (code.get! pc) 0x5f (UInt8.le_iff_toNat_le.mpr (by omega))
+                simp only [hlo, hhi, decide_true, Bool.and_self, ↓reduceIte, hlo', hhi', and_self, hsub]
+              · have hhi' : ¬ (code.get! pc).toNat ≤ 0x7f := fun hc => hhi (UInt8.le_iff_toNat_le.mpr hc)
+                simp only [hlo, hhi, decide_true, decide_false, Bool.and_false, Bool.false_eq_true,
+                  ↓reduceIte, hhi', and_false]
+              · have hlo' : ¬ 0x60 ≤ (code.get! pc).toNat := fun hc => hlo (UInt8.le_iff_toNat_le.mpr hc)
+                simp only [hlo, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hlo', false_and]
+              · have hlo' : ¬ 0x60 ≤ (code.get! pc).toNat := fun hc => hlo (UInt8.le_iff_toNat_le.mpr hc)
+                simp only [hlo, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hlo', false_and]
+            rw [hps]
+            exact Boundary.next hpc hlt
+          exact ih _ _ _ _ htags' hstep
+
+/-- Taken-jump bookkeeping `arrive` preserves `TagsJumpSound` and only accepts
+    kernel-valid in-bounds JUMPDEST boundaries. -/
+theorem arrive_sound {fl : UInt64} {code tags : ByteArray} {dest : Nat}
+    (h : TagsJumpSound code tags) :
+    TagsJumpSound code (arrive fl code tags dest).tags ∧
+    ((arrive fl code tags dest).ok = true →
+      Boundary code dest ∧ dest < code.size ∧ Bytes.getZ code dest = 0x5b) := by
+  unfold arrive
+  by_cases hbad : (dest ≥ code.size || code.get! dest != 0x5b) = true
+  · simp only [hbad, ↓reduceIte]
+    exact ⟨h, fun hok => Bool.noConfusion hok⟩
+  · have hbadF : (dest ≥ code.size || code.get! dest != 0x5b) = false := Bool.eq_false_iff.mpr hbad
+    simp only [hbadF, Bool.false_eq_true, ↓reduceIte]
+    have hlt : dest < code.size := by
+      simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, bne_eq_false_iff_eq] at hbadF
+      omega
+    have hop : Bytes.getZ code dest = 0x5b := by
+      simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not, bne_eq_false_iff_eq] at hbadF
+      rw [← get!_toNat_eq_getZ, hbadF.2]
+      rfl
+    have hsz : (tags.size == code.size) = true := beq_iff_eq.mpr h.1
+    simp only [hsz, ↓reduceIte]
+    by_cases hrej : (!(tags.get! dest &&& 0x80 != 0) && (fl &&& 64 != 0 || !lazyDest code dest)) = true
+    · simp only [hrej, ↓reduceIte]
+      exact ⟨h, fun hok => Bool.noConfusion hok⟩
+    · have hrejF : (!(tags.get! dest &&& 0x80 != 0) && (fl &&& 64 != 0 || !lazyDest code dest)) = false :=
+        Bool.eq_false_iff.mpr hrej
+      simp only [hrejF, Bool.false_eq_true, ↓reduceIte]
+      have hvalid : Boundary code dest ∧ dest < code.size ∧ Bytes.getZ code dest = 0x5b := by
+        by_cases hkn : (tags.get! dest &&& 0x80) ≠ 0
+        · exact h.2 dest hkn
+        · have hknb : (tags.get! dest &&& 0x80 != 0) = false := bne_eq_false_iff_eq.mpr (Classical.not_not.mp hkn)
+          simp only [hknb, Bool.not_false, Bool.true_and, Bool.or_eq_false_iff, Bool.not_eq_false'] at hrejF
+          exact lazyDest_sound hrejF.2
+      by_cases hcomp : (tags.get! dest &&& 0x40 != 0) = true
+      · simp only [hcomp, ↓reduceIte]
+        exact ⟨h, fun _ => hvalid⟩
+      · simp only [Bool.eq_false_iff.mpr hcomp, Bool.false_eq_true, ↓reduceIte]
+        by_cases hadapt : ((fl >>> 4) &&& 3 == 1) = true
+        · simp only [hadapt, ↓reduceIte]
+          by_cases hvis : ((tags.get! dest &&& 3) + 1 ≥ 3)
+          · simp only [hvis, ↓reduceIte]
+            exact ⟨compileFrom_tags_sound _ _ _ _ _ _ _ _ h hvalid.1, fun _ => hvalid⟩
+          · simp only [hvis, ↓reduceIte]
+            exact ⟨tagsJumpSound_set_jumpdest h hvalid.1 hlt hop _, fun _ => hvalid⟩
+        · simp only [Bool.eq_false_iff.mpr hadapt, Bool.false_eq_true, ↓reduceIte]
+          exact ⟨tagsJumpSound_set_jumpdest h hvalid.1 hlt hop _, fun _ => hvalid⟩
 
 end Guillotine

@@ -356,5 +356,673 @@ theorem toNat_sub (x y : U256) : (sub x y).toNat = (x.toNat + modulus - y.toNat)
     ←show borrow x.l2 y.l2 b1 = b2 from rfl, modulus, radix, Nat.reducePow] at *
   omega
 
+/-! ### Extensionality, comparisons, bitwise operations, and multiplication proofs -/
+
+@[ext] theorem ext {x y : U256}
+    (h0 : x.l0 = y.l0) (h1 : x.l1 = y.l1) (h2 : x.l2 = y.l2) (h3 : x.l3 = y.l3) : x = y := by
+  cases x
+  cases y
+  cases h0
+  cases h1
+  cases h2
+  cases h3
+  rfl
+
+@[simp] theorem toNat_small (x : UInt64) : (small x).toNat = x.toNat := by
+  simp [toNat_eq_limbs, small]
+
+@[simp] theorem toNat_zero : (0 : U256).toNat = 0 := by
+  decide
+
+@[simp] theorem toNat_ofBool (b : Bool) : (ofBool b).toNat = if b then 1 else 0 := by
+  cases b <;> decide
+
+/-- Two 4-limb words with the same natural value are identical. -/
+theorem eq_of_toNat_eq {x y : U256} (h : x.toNat = y.toNat) : x = y := by
+  have hx0 := x.l0.toNat_lt; have hx1 := x.l1.toNat_lt
+  have hx2 := x.l2.toNat_lt; have hx3 := x.l3.toNat_lt
+  have hy0 := y.l0.toNat_lt; have hy1 := y.l1.toNat_lt
+  have hy2 := y.l2.toNat_lt; have hy3 := y.l3.toNat_lt
+  simp only [toNat_eq_limbs, radix, Nat.reducePow] at h
+  ext
+  · exact UInt64.toNat_inj.mp (by omega)
+  · exact UInt64.toNat_inj.mp (by omega)
+  · exact UInt64.toNat_inj.mp (by omega)
+  · exact UInt64.toNat_inj.mp (by omega)
+
+theorem ofNat_toNat (x : U256) : ofNat x.toNat = x := by
+  apply eq_of_toNat_eq
+  rw [toNat_ofNat, Nat.mod_eq_of_lt (toNat_lt x)]
+
+private theorem ui64_or_eq_zero {a b : UInt64} : (a ||| b) = 0 ↔ a = 0 ∧ b = 0 := by
+  constructor
+  · intro h
+    constructor
+    · apply UInt64.eq_of_toBitVec_eq
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      have hb := congrArg (fun u : UInt64 => u.toBitVec.getLsbD i) h
+      simp only [UInt64.toBitVec_or, BitVec.getLsbD_or, UInt64.toBitVec_zero,
+        BitVec.getLsbD_zero, Bool.or_eq_false_iff] at hb ⊢
+      exact hb.1
+    · apply UInt64.eq_of_toBitVec_eq
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      have hb := congrArg (fun u : UInt64 => u.toBitVec.getLsbD i) h
+      simp only [UInt64.toBitVec_or, BitVec.getLsbD_or, UInt64.toBitVec_zero,
+        BitVec.getLsbD_zero, Bool.or_eq_false_iff] at hb ⊢
+      exact hb.2
+  · rintro ⟨rfl, rfl⟩
+    rfl
+
+theorem fits64_iff (x : U256) : x.fits64 = true ↔ x.toNat < radix := by
+  have h0 := x.l0.toNat_lt; have h1 := x.l1.toNat_lt
+  have h2 := x.l2.toNat_lt; have h3 := x.l3.toNat_lt
+  have hz : (0 : UInt64).toNat = 0 := rfl
+  simp only [fits64, beq_iff_eq, ui64_or_eq_zero, toNat_eq_limbs, radix, Nat.reducePow]
+  constructor
+  · rintro ⟨⟨h1z, h2z⟩, h3z⟩
+    simp only [h1z, h2z, h3z, hz]
+    omega
+  · intro hlt
+    exact ⟨⟨UInt64.toNat_inj.mp (by omega), UInt64.toNat_inj.mp (by omega)⟩,
+      UInt64.toNat_inj.mp (by omega)⟩
+
+theorem isZero_iff (x : U256) : x.isZero = true ↔ x.toNat = 0 := by
+  have h0 := x.l0.toNat_lt; have h1 := x.l1.toNat_lt
+  have h2 := x.l2.toNat_lt; have h3 := x.l3.toNat_lt
+  have hz : (0 : UInt64).toNat = 0 := rfl
+  simp only [isZero, beq_iff_eq, ui64_or_eq_zero, toNat_eq_limbs, radix, Nat.reducePow]
+  constructor
+  · rintro ⟨⟨⟨h0z, h1z⟩, h2z⟩, h3z⟩
+    simp only [h0z, h1z, h2z, h3z, hz]
+  · intro hzero
+    exact ⟨⟨⟨UInt64.toNat_inj.mp (by omega), UInt64.toNat_inj.mp (by omega)⟩,
+      UInt64.toNat_inj.mp (by omega)⟩, UInt64.toNat_inj.mp (by omega)⟩
+
+theorem isZero_eq_true_iff (x : U256) : x.isZero = true ↔ x = 0 := by
+  rw [isZero_iff]
+  constructor
+  · intro h
+    exact eq_of_toNat_eq (by rw [h, toNat_zero])
+  · rintro rfl
+    exact toNat_zero
+
+theorem eq_iff (x y : U256) : U256.eq x y = true ↔ x = y := by
+  simp only [U256.eq, Bool.and_eq_true, beq_iff_eq]
+  constructor
+  · rintro ⟨⟨⟨h0, h1⟩, h2⟩, h3⟩
+    exact ext h0 h1 h2 h3
+  · rintro rfl
+    exact ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩
+
+theorem ult_iff (x y : U256) : U256.ult x y = true ↔ x.toNat < y.toNat := by
+  have hx0 := x.l0.toNat_lt; have hx1 := x.l1.toNat_lt
+  have hx2 := x.l2.toNat_lt; have hx3 := x.l3.toNat_lt
+  have hy0 := y.l0.toNat_lt; have hy1 := y.l1.toNat_lt
+  have hy2 := y.l2.toNat_lt; have hy3 := y.l3.toNat_lt
+  unfold ult
+  simp only [toNat_eq_limbs, radix, Nat.reducePow]
+  by_cases h3 : x.l3 ≠ y.l3
+  · have h3n : x.l3.toNat ≠ y.l3.toNat := fun h => h3 (UInt64.toNat_inj.mp h)
+    have h3b : (x.l3 != y.l3) = true := bne_iff_ne.mpr h3
+    simp only [h3b, ↓reduceIte, decide_eq_true_eq, UInt64.lt_iff_toNat_lt]
+    omega
+  · have h3eq : x.l3 = y.l3 := Classical.not_not.mp h3
+    have h3n : x.l3.toNat = y.l3.toNat := congrArg UInt64.toNat h3eq
+    have h3b : (x.l3 != y.l3) = false := bne_eq_false_iff_eq.mpr h3eq
+    simp only [h3b, Bool.false_eq_true, ↓reduceIte]
+    by_cases h2 : x.l2 ≠ y.l2
+    · have h2n : x.l2.toNat ≠ y.l2.toNat := fun h => h2 (UInt64.toNat_inj.mp h)
+      have h2b : (x.l2 != y.l2) = true := bne_iff_ne.mpr h2
+      simp only [h2b, ↓reduceIte, decide_eq_true_eq, UInt64.lt_iff_toNat_lt]
+      omega
+    · have h2eq : x.l2 = y.l2 := Classical.not_not.mp h2
+      have h2n : x.l2.toNat = y.l2.toNat := congrArg UInt64.toNat h2eq
+      have h2b : (x.l2 != y.l2) = false := bne_eq_false_iff_eq.mpr h2eq
+      simp only [h2b, Bool.false_eq_true, ↓reduceIte]
+      by_cases h1 : x.l1 ≠ y.l1
+      · have h1n : x.l1.toNat ≠ y.l1.toNat := fun h => h1 (UInt64.toNat_inj.mp h)
+        have h1b : (x.l1 != y.l1) = true := bne_iff_ne.mpr h1
+        simp only [h1b, ↓reduceIte, decide_eq_true_eq, UInt64.lt_iff_toNat_lt]
+        omega
+      · have h1eq : x.l1 = y.l1 := Classical.not_not.mp h1
+        have h1n : x.l1.toNat = y.l1.toNat := congrArg UInt64.toNat h1eq
+        have h1b : (x.l1 != y.l1) = false := bne_eq_false_iff_eq.mpr h1eq
+        simp only [h1b, Bool.false_eq_true, ↓reduceIte, decide_eq_true_eq, UInt64.lt_iff_toNat_lt]
+        omega
+
+theorem isNeg_iff (x : U256) : x.isNeg = true ↔ x.toNat ≥ 2 ^ 255 := by
+  have h0 := x.l0.toNat_lt; have h1 := x.l1.toNat_lt
+  have h2 := x.l2.toNat_lt; have h3 := x.l3.toNat_lt
+  unfold isNeg
+  simp only [toNat_eq_limbs, radix, Nat.reducePow, decide_eq_true_eq,
+    UInt64.le_iff_toNat_le, UInt64.reduceToNat]
+  omega
+
+theorem slt_iff (x y : U256) : U256.slt x y = true ↔
+    (if x.toNat ≥ 2 ^ 255 then (x.toNat : Int) - modulus else (x.toNat : Int)) <
+    (if y.toNat ≥ 2 ^ 255 then (y.toNat : Int) - modulus else (y.toNat : Int)) := by
+  have hx := toNat_lt x
+  have hy := toNat_lt y
+  simp only [modulus, Nat.reducePow] at hx hy ⊢
+  unfold slt
+  by_cases hxn : x.isNeg = true <;> by_cases hyn : y.isNeg = true
+  · have hx' := (isNeg_iff x).mp hxn
+    have hy' := (isNeg_iff y).mp hyn
+    simp only [hxn, hyn, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, ult_iff, hx', hy']
+    omega
+  · have hx' := (isNeg_iff x).mp hxn
+    have hy' : ¬ y.toNat ≥ 2 ^ 255 := fun h => hyn ((isNeg_iff y).mpr h)
+    have hynf : y.isNeg = false := Bool.eq_false_iff.mpr hyn
+    simp only [hxn, hynf, hx', hy', ↓reduceIte, bne_iff_ne, ne_eq, Bool.true_eq_false,
+      not_false_eq_true]
+    exact ⟨fun _ => by omega, fun _ => trivial⟩
+  · have hx' : ¬ x.toNat ≥ 2 ^ 255 := fun h => hxn ((isNeg_iff x).mpr h)
+    have hy' := (isNeg_iff y).mp hyn
+    have hxnf : x.isNeg = false := Bool.eq_false_iff.mpr hxn
+    simp only [hxnf, hyn, hx', hy', ↓reduceIte, bne_iff_ne, ne_eq, Bool.false_eq_true,
+      not_false_eq_true]
+    exact ⟨False.elim, fun _ => by omega⟩
+  · have hx' : ¬ x.toNat ≥ 2 ^ 255 := fun h => hxn ((isNeg_iff x).mpr h)
+    have hy' : ¬ y.toNat ≥ 2 ^ 255 := fun h => hyn ((isNeg_iff y).mpr h)
+    have hxnf : x.isNeg = false := Bool.eq_false_iff.mpr hxn
+    have hynf : y.isNeg = false := Bool.eq_false_iff.mpr hyn
+    simp only [hxnf, hynf, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, ult_iff, hx', hy']
+    omega
+
+theorem toNat_neg (x : U256) : x.neg.toNat = (modulus - x.toNat) % modulus := by
+  unfold neg
+  rw [toNat_sub, toNat_zero, Nat.zero_add]
+
+theorem toNat_abs (x : U256) :
+    x.abs.toNat = if x.toNat ≥ 2 ^ 255 then (modulus - x.toNat) % modulus else x.toNat := by
+  unfold abs
+  by_cases h : x.isNeg = true
+  · have h' := (isNeg_iff x).mp h
+    simp only [h, h', ↓reduceIte, toNat_neg]
+  · have h' : ¬ x.toNat ≥ 2 ^ 255 := fun hx => h ((isNeg_iff x).mpr hx)
+    simp only [Bool.eq_false_iff.mpr h, Bool.false_eq_true, h', ↓reduceIte]
+
+private theorem ui64_toNat_complement (a : UInt64) : (~~~a).toNat = radix - 1 - a.toNat :=
+  @BitVec.toNat_not 64 a.toBitVec
+
+theorem toNat_bnot (x : U256) : (bnot x).toNat = modulus - 1 - x.toNat := by
+  have h0 := x.l0.toNat_lt; have h1 := x.l1.toNat_lt
+  have h2 := x.l2.toNat_lt; have h3 := x.l3.toNat_lt
+  simp only [toNat_eq_limbs, bnot, ui64_toNat_complement, modulus, radix, Nat.reducePow]
+  omega
+
+private theorem testBit_add_mul_pow64 (a b i : Nat) (ha : a < 2 ^ 64) :
+    (a + 2 ^ 64 * b).testBit i = if i < 64 then a.testBit i else b.testBit (i - 64) := by
+  by_cases hi : i < 64
+  · simp only [hi, ↓reduceIte, Nat.testBit, Nat.shiftRight_eq_div_pow]
+    have hsplit : 2 ^ 64 = 2 ^ i * 2 ^ (64 - i) := by rw [← Nat.pow_add]; congr 1; omega
+    have hpos : 0 < 2 ^ i := Nat.pow_pos (by decide)
+    have hdiv : (a + 2 ^ 64 * b) / 2 ^ i = a / 2 ^ i + 2 ^ (64 - i) * b := by
+      rw [hsplit, Nat.mul_assoc, Nat.add_mul_div_left _ _ hpos]
+    have hmod2 : 2 ^ (64 - i) % 2 = 0 := by
+      obtain ⟨k, hk⟩ : ∃ k, 64 - i = k + 1 := ⟨63 - i, by omega⟩
+      rw [hk, Nat.pow_succ]
+      omega
+    have hmod : (a / 2 ^ i + 2 ^ (64 - i) * b) % 2 = (a / 2 ^ i) % 2 := by
+      rw [Nat.add_mod, Nat.mul_mod, hmod2, Nat.zero_mul, Nat.zero_mod, Nat.add_zero, Nat.mod_mod]
+    rw [hdiv, Nat.and_comm 1, Nat.and_comm 1, Nat.and_one_is_mod, Nat.and_one_is_mod, hmod]
+  · simp only [hi, ↓reduceIte, Nat.testBit, Nat.shiftRight_eq_div_pow]
+    have hsplit : 2 ^ i = 2 ^ 64 * 2 ^ (i - 64) := by rw [← Nat.pow_add]; congr 1; omega
+    have hpos : 0 < 2 ^ 64 := Nat.pow_pos (by decide)
+    rw [hsplit, ← Nat.div_div_eq_div_mul, Nat.add_mul_div_left _ _ hpos, Nat.div_eq_of_lt ha, Nat.zero_add]
+
+private theorem testBit_toNat (x : U256) (i : Nat) :
+    x.toNat.testBit i =
+      if i < 64 then x.l0.toNat.testBit i
+      else if i < 128 then x.l1.toNat.testBit (i - 64)
+      else if i < 192 then x.l2.toNat.testBit (i - 128)
+      else if i < 256 then x.l3.toNat.testBit (i - 192)
+      else false := by
+  rw [toNat_eq_limbs]
+  simp only [radix]
+  rw [testBit_add_mul_pow64 _ _ _ x.l0.toNat_lt]
+  by_cases h0 : i < 64
+  · simp only [h0, ↓reduceIte]
+  · simp only [h0, ↓reduceIte]
+    rw [testBit_add_mul_pow64 _ _ _ x.l1.toNat_lt]
+    by_cases h1 : i < 128
+    · have h1' : i - 64 < 64 := by omega
+      simp only [h1, h1', ↓reduceIte]
+    · have h1' : ¬ i - 64 < 64 := by omega
+      simp only [h1, h1', ↓reduceIte]
+      rw [show i - 64 - 64 = i - 128 by omega]
+      rw [testBit_add_mul_pow64 _ _ _ x.l2.toNat_lt]
+      by_cases h2 : i < 192
+      · have h2' : i - 128 < 64 := by omega
+        simp only [h2, h2', ↓reduceIte]
+      · have h2' : ¬ i - 128 < 64 := by omega
+        simp only [h2, h2', ↓reduceIte]
+        rw [show i - 128 - 64 = i - 192 by omega]
+        by_cases h3 : i < 256
+        · simp only [h3, ↓reduceIte]
+        · simp only [h3, ↓reduceIte]
+          exact Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le x.l3.toNat_lt
+            (Nat.pow_le_pow_right (by decide) (by omega)))
+
+theorem toNat_band (x y : U256) : (band x y).toNat = x.toNat &&& y.toNat := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_and, testBit_toNat, testBit_toNat, testBit_toNat]
+  simp only [band, UInt64.toNat_and, Nat.testBit_and]
+  by_cases h0 : i < 64
+  · simp only [h0, ↓reduceIte]
+  · by_cases h1 : i < 128
+    · simp only [h0, h1, ↓reduceIte]
+    · by_cases h2 : i < 192
+      · simp only [h0, h1, h2, ↓reduceIte]
+      · by_cases h3 : i < 256
+        · simp only [h0, h1, h2, h3, ↓reduceIte]
+        · simp only [h0, h1, h2, h3, ↓reduceIte, Bool.and_self]
+
+theorem toNat_bor (x y : U256) : (bor x y).toNat = x.toNat ||| y.toNat := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_or, testBit_toNat, testBit_toNat, testBit_toNat]
+  simp only [bor, UInt64.toNat_or, Nat.testBit_or]
+  by_cases h0 : i < 64
+  · simp only [h0, ↓reduceIte]
+  · by_cases h1 : i < 128
+    · simp only [h0, h1, ↓reduceIte]
+    · by_cases h2 : i < 192
+      · simp only [h0, h1, h2, ↓reduceIte]
+      · by_cases h3 : i < 256
+        · simp only [h0, h1, h2, h3, ↓reduceIte]
+        · simp only [h0, h1, h2, h3, ↓reduceIte, Bool.or_self]
+
+theorem toNat_bxor (x y : U256) : (bxor x y).toNat = x.toNat ^^^ y.toNat := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_xor, testBit_toNat, testBit_toNat, testBit_toNat]
+  simp only [bxor, UInt64.toNat_xor, Nat.testBit_xor]
+  by_cases h0 : i < 64
+  · simp only [h0, ↓reduceIte]
+  · by_cases h1 : i < 128
+    · simp only [h0, h1, ↓reduceIte]
+    · by_cases h2 : i < 192
+      · simp only [h0, h1, h2, ↓reduceIte]
+      · by_cases h3 : i < 256
+        · simp only [h0, h1, h2, h3, ↓reduceIte]
+        · simp only [h0, h1, h2, h3, ↓reduceIte, Bool.xor_self]
+
+private theorem ui64_and_mask32 (u : UInt64) : (u &&& 0xffffffff).toNat = u.toNat % 2 ^ 32 := by
+  rw [UInt64.toNat_and]
+  change u.toNat &&& (2 ^ 32 - 1) = u.toNat % 2 ^ 32
+  exact Nat.and_two_pow_sub_one_eq_mod u.toNat 32
+
+private theorem ui64_shr32 (u : UInt64) : (u >>> 32).toNat = u.toNat / 2 ^ 32 := by
+  rw [UInt64.toNat_shiftRight]
+  simp only [UInt64.reduceToNat, Nat.reduceMod, Nat.shiftRight_eq_div_pow]
+
+/-- Exact 128-bit product identity for `mulHigh`: `(mulHigh a b) * 2^64 + (a * b) = a * b` in `ℕ`. -/
+theorem toNat_mulHigh (a b : UInt64) :
+    (mulHigh a b).toNat * radix + (a * b).toNat = a.toNat * b.toNat := by
+  have ha := a.toNat_lt
+  have hb := b.toNat_lt
+  let al := a.toNat % 2 ^ 32
+  let ah := a.toNat / 2 ^ 32
+  let bl := b.toNat % 2 ^ 32
+  let bh := b.toNat / 2 ^ 32
+  have hal : al < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have hbl : bl < 2 ^ 32 := Nat.mod_lt _ (by decide)
+  have hah : ah < 2 ^ 32 := by dsimp only [ah]; omega
+  have hbh : bh < 2 ^ 32 := by dsimp only [bh]; omega
+  have ha_eq : a.toNat = ah * 2 ^ 32 + al := by
+    have := Nat.div_add_mod a.toNat (2 ^ 32); dsimp only [ah, al]; omega
+  have hb_eq : b.toNat = bh * 2 ^ 32 + bl := by
+    have := Nat.div_add_mod b.toNat (2 ^ 32); dsimp only [bh, bl]; omega
+  have halbl : al * bl < 2 ^ 64 := by
+    have h1 : al * bl ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) := Nat.mul_le_mul (by omega) (by omega)
+    omega
+  have hahbl : ah * bl ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) := Nat.mul_le_mul (by omega) (by omega)
+  have halbh : al * bh ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) := Nat.mul_le_mul (by omega) (by omega)
+  have hahbh : ah * bh ≤ (2 ^ 32 - 1) * (2 ^ 32 - 1) := Nat.mul_le_mul (by omega) (by omega)
+  have halbl_hi : al * bl / 2 ^ 32 < 2 ^ 32 := by omega
+  have hcross_lt : ah * bl + al * bl / 2 ^ 32 < 2 ^ 64 := by omega
+  let cr := ah * bl + al * bl / 2 ^ 32
+  have hcr_def : cr = ah * bl + al * bl / 2 ^ 32 := rfl
+  have hcr_hi : cr / 2 ^ 32 < 2 ^ 32 := by omega
+  have hmid_lt : cr % 2 ^ 32 + al * bh < 2 ^ 64 := by
+    have : cr % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+    omega
+  have hmid_hi : (cr % 2 ^ 32 + al * bh) / 2 ^ 32 < 2 ^ 32 := by omega
+  have hhi_lt : ah * bh + cr / 2 ^ 32 + (cr % 2 ^ 32 + al * bh) / 2 ^ 32 < 2 ^ 64 := by omega
+  have hmh : (mulHigh a b).toNat = ah * bh + cr / 2 ^ 32 + (cr % 2 ^ 32 + al * bh) / 2 ^ 32 := by
+    unfold mulHigh
+    simp only [UInt64.toNat_add, UInt64.toNat_mul, ui64_and_mask32, ui64_shr32]
+    have e1 : al * bl % 2 ^ 64 = al * bl := Nat.mod_eq_of_lt halbl
+    have e2 : ah * bl % 2 ^ 64 = ah * bl := Nat.mod_eq_of_lt (by omega)
+    have e3 : al * bh % 2 ^ 64 = al * bh := Nat.mod_eq_of_lt (by omega)
+    have e4 : ah * bh % 2 ^ 64 = ah * bh := Nat.mod_eq_of_lt (by omega)
+    rw [e1, e2, e3, e4]
+    have e5 : (ah * bl + al * bl / 2 ^ 32) % 2 ^ 64 = cr := Nat.mod_eq_of_lt hcross_lt
+    rw [e5]
+    have e6 : (cr % 2 ^ 32 + al * bh) % 2 ^ 64 = cr % 2 ^ 32 + al * bh := Nat.mod_eq_of_lt hmid_lt
+    rw [e6]
+    have e7 : (ah * bh + cr / 2 ^ 32) % 2 ^ 64 = ah * bh + cr / 2 ^ 32 := Nat.mod_eq_of_lt (by omega)
+    rw [e7, Nat.mod_eq_of_lt hhi_lt]
+  have hprod : a.toNat * b.toNat =
+      ah * bh * 2 ^ 64 + (ah * bl + al * bh) * 2 ^ 32 + al * bl := by
+    rw [ha_eq, hb_eq, Nat.add_mul, Nat.mul_add, Nat.mul_add]
+    have h1 : ah * 2 ^ 32 * (bh * 2 ^ 32) = ah * bh * 2 ^ 64 := by
+      calc ah * 2 ^ 32 * (bh * 2 ^ 32)
+          = ah * (2 ^ 32 * (bh * 2 ^ 32)) := Nat.mul_assoc _ _ _
+        _ = ah * (bh * (2 ^ 32 * 2 ^ 32)) := by rw [Nat.mul_left_comm (2 ^ 32)]
+        _ = ah * bh * 2 ^ 64 := by rw [← Nat.mul_assoc]
+    have h2 : ah * 2 ^ 32 * bl = ah * bl * 2 ^ 32 := by
+      rw [Nat.mul_right_comm]
+    have h3 : al * (bh * 2 ^ 32) = al * bh * 2 ^ 32 := by
+      rw [← Nat.mul_assoc]
+    rw [h1, h2, h3, Nat.add_mul]
+    omega
+  have hdiv_albl : al * bl = (al * bl / 2 ^ 32) * 2 ^ 32 + al * bl % 2 ^ 32 := by
+    have := Nat.div_add_mod (al * bl) (2 ^ 32); omega
+  have hdiv_cr : cr = (cr / 2 ^ 32) * 2 ^ 32 + cr % 2 ^ 32 := by
+    have := Nat.div_add_mod cr (2 ^ 32); omega
+  let mid := cr % 2 ^ 32 + al * bh
+  have hmid_def : mid = cr % 2 ^ 32 + al * bh := rfl
+  have hdiv_mid : mid = (mid / 2 ^ 32) * 2 ^ 32 + mid % 2 ^ 32 := by
+    have := Nat.div_add_mod mid (2 ^ 32); omega
+  have hrem_lt : (mid % 2 ^ 32) * 2 ^ 32 + al * bl % 2 ^ 32 < 2 ^ 64 := by
+    have h1 : mid % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+    have h2 : al * bl % 2 ^ 32 < 2 ^ 32 := Nat.mod_lt _ (by decide)
+    omega
+  have hdecomp : a.toNat * b.toNat =
+      (ah * bh + cr / 2 ^ 32 + mid / 2 ^ 32) * 2 ^ 64 + ((mid % 2 ^ 32) * 2 ^ 32 + al * bl % 2 ^ 32) := by
+    conv => lhs; rw [hprod, hdiv_albl]
+    have hstep1 : (ah * bl + al * bh) * 2 ^ 32 + ((al * bl / 2 ^ 32) * 2 ^ 32 + al * bl % 2 ^ 32) =
+        (cr + al * bh) * 2 ^ 32 + al * bl % 2 ^ 32 := by
+      rw [hcr_def]; simp only [Nat.add_mul]; omega
+    rw [Nat.add_assoc, hstep1]
+    have hstep2 : (cr + al * bh) * 2 ^ 32 = (cr / 2 ^ 32) * 2 ^ 64 + mid * 2 ^ 32 := by
+      have : cr + al * bh = (cr / 2 ^ 32) * 2 ^ 32 + mid := by rw [hmid_def]; omega
+      rw [this, Nat.add_mul, Nat.mul_assoc]
+    have hstep3 : mid * 2 ^ 32 = (mid / 2 ^ 32) * 2 ^ 64 + (mid % 2 ^ 32) * 2 ^ 32 := by
+      conv => lhs; rw [hdiv_mid]
+      rw [Nat.add_mul, Nat.mul_assoc]
+    rw [hstep2, hstep3]
+    simp only [Nat.add_mul, Nat.add_assoc]
+  have hlo : (a * b).toNat = (mid % 2 ^ 32) * 2 ^ 32 + al * bl % 2 ^ 32 := by
+    rw [UInt64.toNat_mul, hdecomp, Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hrem_lt]
+  rw [hmh, hlo, hdecomp]
+
+private theorem mulLimb_algebra (R p0 m0 p1 m1 p2 m2 p3 m3 l1 c1 inc1 l2 c2 q3 r3 : Nat)
+    (hl1 : l1 + R * c1 = p1 + m0)
+    (hinc1 : inc1 = m1 + c1)
+    (hl2 : l2 + R * c2 = p2 + inc1)
+    (hq : p3 + m2 + c2 = q3 * R + r3) :
+    m0 * R + p0 + R * (m1 * R + p1 + R * (m2 * R + p2 + R * (m3 * R + p3))) =
+    (p0 + R * (l1 + R * (l2 + R * r3))) + (m3 + q3) * (R * (R * (R * R))) := by
+  have s3 : m2 + p3 + c2 + m3 * R = r3 + R * (m3 + q3) := by
+    rw [Nat.mul_add, Nat.mul_comm R m3, Nat.mul_comm R q3]; omega
+  have s2 : m1 + c1 + p2 + R * (m2 + p3 + m3 * R) = l2 + R * (r3 + R * (m3 + q3)) := by
+    calc m1 + c1 + p2 + R * (m2 + p3 + m3 * R)
+        = (p2 + inc1) + R * (m2 + p3 + m3 * R) := by omega
+      _ = (l2 + R * c2) + R * (m2 + p3 + m3 * R) := by rw [← hl2]
+      _ = l2 + R * (m2 + p3 + c2 + m3 * R) := by
+            rw [Nat.add_assoc, ← Nat.mul_add]; congr 2; omega
+      _ = l2 + R * (r3 + R * (m3 + q3)) := by rw [s3]
+  have s1 : m0 + p1 + R * (m1 + p2 + R * (m2 + p3 + m3 * R)) =
+      l1 + R * (l2 + R * (r3 + R * (m3 + q3))) := by
+    calc m0 + p1 + R * (m1 + p2 + R * (m2 + p3 + m3 * R))
+        = (l1 + R * c1) + R * (m1 + p2 + R * (m2 + p3 + m3 * R)) := by omega
+      _ = l1 + R * (m1 + c1 + p2 + R * (m2 + p3 + m3 * R)) := by
+            rw [Nat.add_assoc, ← Nat.mul_add]; congr 2; omega
+      _ = l1 + R * (l2 + R * (r3 + R * (m3 + q3))) := by rw [s2]
+  calc m0 * R + p0 + R * (m1 * R + p1 + R * (m2 * R + p2 + R * (m3 * R + p3)))
+      = p0 + R * (m0 + p1 + R * (m1 + p2 + R * (m2 + p3 + m3 * R))) := by
+          rw [Nat.mul_comm m0 R, Nat.mul_comm m1 R, Nat.mul_comm m2 R]
+          simp only [Nat.mul_add]; omega
+    _ = p0 + R * (l1 + R * (l2 + R * (r3 + R * (m3 + q3)))) := by rw [s1]
+    _ = (p0 + R * (l1 + R * (l2 + R * r3))) + (m3 + q3) * (R * (R * (R * R))) := by
+          rw [Nat.mul_comm (m3 + q3)]
+          simp only [Nat.mul_add, Nat.mul_assoc]; omega
+
+private theorem toNat_mulLimb (x : U256) (a : UInt64) :
+    (mulLimb x a).toNat = (x.toNat * a.toNat) % modulus := by
+  let p1 := x.l1 * a
+  let p2 := x.l2 * a
+  have h0 := toNat_mulHigh x.l0 a
+  have h1 : (mulHigh x.l1 a).toNat * radix + p1.toNat = x.l1.toNat * a.toNat := toNat_mulHigh x.l1 a
+  have h2 : (mulHigh x.l2 a).toNat * radix + p2.toNat = x.l2.toNat * a.toNat := toNat_mulHigh x.l2 a
+  have h3 := toNat_mulHigh x.l3 a
+  have hp1 := p1.toNat_lt; have hp2 := p2.toNat_lt
+  have hm0 := (mulHigh x.l0 a).toNat_lt
+  let l1 := p1 + mulHigh x.l0 a
+  let c1 := bit (l1 < p1)
+  have hl1 : l1.toNat + radix * c1.toNat = p1.toNat + (mulHigh x.l0 a).toNat := by
+    dsimp only [l1, c1]
+    simp only [bit, decide_eq_true_eq, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, radix, Nat.reducePow]
+    split <;> simp only [UInt64.reduceToNat] <;> omega
+  have hhi1_lt : (mulHigh x.l1 a).toNat + c1.toNat < radix := by
+    have hm1_le : (mulHigh x.l1 a).toNat ≤ 2 ^ 64 - 2 := by
+      have ha_lt := a.toNat_lt; have xl1_lt := x.l1.toNat_lt
+      have hprod_le : x.l1.toNat * a.toNat ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) :=
+        Nat.mul_le_mul (by omega) (by omega)
+      simp only [radix, Nat.reducePow] at h1 hprod_le ⊢
+      omega
+    have hc1_le : c1.toNat ≤ 1 := by
+      dsimp only [c1]; unfold bit; split <;> decide
+    simp only [radix, Nat.reducePow]
+    omega
+  let inc1 := mulHigh x.l1 a + c1
+  have hinc1 : inc1.toNat = (mulHigh x.l1 a).toNat + c1.toNat := by
+    dsimp only [inc1]
+    rw [UInt64.toNat_add]
+    exact Nat.mod_eq_of_lt hhi1_lt
+  let l2 := p2 + inc1
+  let c2 := bit (l2 < p2)
+  have hl2 : l2.toNat + radix * c2.toNat = p2.toNat + inc1.toNat := by
+    dsimp only [l2, c2]
+    have hinc1_lt : inc1.toNat < 2 ^ 64 := inc1.toNat_lt
+    simp only [bit, decide_eq_true_eq, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, radix, Nat.reducePow]
+    split <;> simp only [UInt64.reduceToNat] <;> omega
+  let q3 := ((x.l3 * a).toNat + (mulHigh x.l2 a).toNat + c2.toNat) / radix
+  let r3 := ((x.l3 * a).toNat + (mulHigh x.l2 a).toNat + c2.toNat) % radix
+  have hl3 : (x.l3 * a + mulHigh x.l2 a + c2).toNat = r3 := by
+    dsimp only [r3]
+    simp only [UInt64.toNat_add, Nat.mod_add_mod, radix, Nat.reducePow]
+  have hres_lt := toNat_lt (mulLimb x a)
+  have hres_eq : (mulLimb x a).toNat =
+      (x.l0 * a).toNat + radix * (l1.toNat + radix * (l2.toNat + radix * (x.l3 * a + mulHigh x.l2 a + c2).toNat)) := by
+    rw [toNat_eq_limbs]
+    rfl
+  have hxa : x.toNat * a.toNat =
+      x.l0.toNat * a.toNat + radix * (x.l1.toNat * a.toNat + radix * (x.l2.toNat * a.toNat + radix * (x.l3.toNat * a.toNat))) := by
+    rw [toNat_eq_limbs]
+    simp only [Nat.add_mul, Nat.mul_assoc]
+  rw [hres_eq, hxa, ← h0, ← h1, ← h2, ← h3, hl3]
+  have hq : (x.l3 * a).toNat + (mulHigh x.l2 a).toNat + c2.toNat = q3 * radix + r3 := by
+    dsimp only [q3, r3]
+    rw [Nat.mul_comm]
+    exact (Nat.div_add_mod _ radix).symm
+  have hdiff : (mulHigh x.l0 a).toNat * radix + (x.l0 * a).toNat +
+      radix * ((mulHigh x.l1 a).toNat * radix + p1.toNat +
+        radix * ((mulHigh x.l2 a).toNat * radix + p2.toNat +
+          radix * ((mulHigh x.l3 a).toNat * radix + (x.l3 * a).toNat))) =
+      ((x.l0 * a).toNat + radix * (l1.toNat + radix * (l2.toNat + radix * r3))) +
+      ((mulHigh x.l3 a).toNat + q3) * modulus :=
+    mulLimb_algebra radix (x.l0 * a).toNat (mulHigh x.l0 a).toNat p1.toNat (mulHigh x.l1 a).toNat
+      p2.toNat (mulHigh x.l2 a).toNat (x.l3 * a).toNat (mulHigh x.l3 a).toNat
+      l1.toNat c1.toNat inc1.toNat l2.toNat c2.toNat q3 r3 hl1 hinc1 hl2 hq
+  rw [hdiff, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt]
+  rw [← hl3, ← hres_eq]
+  exact hres_lt
+
+theorem toNat_mulWide (x y : U256) : (mulWide x y).toNat = (x.toNat * y.toNat) % modulus := by
+  unfold mulWide
+  rw [toNat_add, toNat_add, toNat_add, toNat_mulLimb, toNat_mulLimb, toNat_mulLimb]
+  have hr1 : (U256.mk 0 x.l0 x.l1 x.l2).toNat = radix * (x.l0.toNat + radix * (x.l1.toNat + radix * x.l2.toNat)) := by
+    simp only [toNat_eq_limbs, UInt64.reduceToNat, Nat.zero_add]
+  have hr2 : (U256.mk 0 0 x.l0 x.l1).toNat = radix * (radix * (x.l0.toNat + radix * x.l1.toNat)) := by
+    simp only [toNat_eq_limbs, UInt64.reduceToNat, Nat.zero_add]
+  have hr3 : (U256.mk 0 0 0 (x.l0 * y.l3)).toNat = radix * (radix * (radix * (x.l0 * y.l3).toNat)) := by
+    simp only [toNat_eq_limbs, UInt64.reduceToNat, Nat.zero_add]
+  rw [hr1, hr2, hr3]
+  have hmod_r3 : radix * (radix * (radix * (x.l0 * y.l3).toNat)) % modulus =
+      (radix * (radix * (radix * (x.l0.toNat * y.l3.toNat)))) % modulus := by
+    rw [UInt64.toNat_mul]
+    have hdiv := Nat.div_add_mod (x.l0.toNat * y.l3.toNat) radix
+    have hmul : radix * (radix * (radix * (x.l0.toNat * y.l3.toNat))) =
+        radix * (radix * (radix * (x.l0.toNat * y.l3.toNat % radix))) +
+        (x.l0.toNat * y.l3.toNat / radix) * modulus := by
+      simp only [modulus, radix, Nat.reducePow] at hdiv ⊢
+      omega
+    rw [hmul, Nat.add_mul_mod_self_right]
+  have hpair01 : (x.toNat * y.l0.toNat % modulus +
+      radix * (x.l0.toNat + radix * (x.l1.toNat + radix * x.l2.toNat)) * y.l1.toNat % modulus) % modulus =
+      (x.toNat * y.l0.toNat +
+      radix * (x.l0.toNat + radix * (x.l1.toNat + radix * x.l2.toNat)) * y.l1.toNat) % modulus := by
+    rw [← Nat.add_mod]
+  have hpair23 : (radix * (radix * (x.l0.toNat + radix * x.l1.toNat)) * y.l2.toNat % modulus +
+      radix * (radix * (radix * (x.l0 * y.l3).toNat))) % modulus =
+      (radix * (radix * (x.l0.toNat + radix * x.l1.toNat)) * y.l2.toNat +
+      radix * (radix * (radix * (x.l0.toNat * y.l3.toNat)))) % modulus := by
+    rw [Nat.add_mod, Nat.mod_mod, hmod_r3, ← Nat.add_mod]
+  rw [hpair01, hpair23, ← Nat.add_mod, ← Nat.add_assoc]
+  have hxy : x.toNat * y.toNat =
+      (x.toNat * y.l0.toNat +
+      radix * (x.l0.toNat + radix * (x.l1.toNat + radix * x.l2.toNat)) * y.l1.toNat +
+      radix * (radix * (x.l0.toNat + radix * x.l1.toNat)) * y.l2.toNat +
+      radix * (radix * (radix * (x.l0.toNat * y.l3.toNat)))) +
+      (x.l3.toNat * y.l1.toNat + (x.l2.toNat + radix * x.l3.toNat) * y.l2.toNat +
+       (x.l1.toNat + radix * (x.l2.toNat + radix * x.l3.toNat)) * y.l3.toNat) * modulus := by
+    conv => lhs; rw [toNat_eq_limbs y]; simp only [Nat.mul_add]
+    have hx_decomp : x.toNat = x.l0.toNat + radix * (x.l1.toNat + radix * (x.l2.toNat + radix * x.l3.toNat)) :=
+      toNat_eq_limbs x
+    have hx1 : x.toNat = (x.l0.toNat + radix * (x.l1.toNat + radix * x.l2.toNat)) + radix * radix * radix * x.l3.toNat := by
+      rw [hx_decomp]; simp only [Nat.mul_add, Nat.mul_assoc]; omega
+    have hx2 : x.toNat = (x.l0.toNat + radix * x.l1.toNat) + radix * radix * (x.l2.toNat + radix * x.l3.toNat) := by
+      rw [hx_decomp]; simp only [Nat.mul_add, Nat.mul_assoc]; omega
+    have hterm1 : x.toNat * (radix * y.l1.toNat) =
+        radix * (x.l0.toNat + radix * (x.l1.toNat + radix * x.l2.toNat)) * y.l1.toNat +
+        x.l3.toNat * y.l1.toNat * modulus := by
+      conv => lhs; rw [hx1]
+      rw [Nat.add_mul]
+      have ha : (x.l0.toNat + radix * (x.l1.toNat + radix * x.l2.toNat)) * (radix * y.l1.toNat) =
+          radix * (x.l0.toNat + radix * (x.l1.toNat + radix * x.l2.toNat)) * y.l1.toNat := by
+        rw [← Nat.mul_assoc, Nat.mul_comm _ radix]
+      have hb : radix * radix * radix * x.l3.toNat * (radix * y.l1.toNat) = x.l3.toNat * y.l1.toNat * modulus := by
+        have hm : modulus = radix * radix * radix * radix := rfl
+        rw [hm]
+        calc radix * radix * radix * x.l3.toNat * (radix * y.l1.toNat)
+            = (radix * radix * radix * radix) * (x.l3.toNat * y.l1.toNat) := by
+                simp only [Nat.mul_assoc, Nat.mul_left_comm]
+          _ = x.l3.toNat * y.l1.toNat * (radix * radix * radix * radix) := Nat.mul_comm _ _
+      rw [ha, hb]
+    have hterm2 : x.toNat * (radix * (radix * y.l2.toNat)) =
+        radix * (radix * (x.l0.toNat + radix * x.l1.toNat)) * y.l2.toNat +
+        (x.l2.toNat + radix * x.l3.toNat) * y.l2.toNat * modulus := by
+      conv => lhs; rw [hx2]
+      rw [Nat.add_mul]
+      have ha : (x.l0.toNat + radix * x.l1.toNat) * (radix * (radix * y.l2.toNat)) =
+          radix * (radix * (x.l0.toNat + radix * x.l1.toNat)) * y.l2.toNat := by
+        simp only [Nat.mul_assoc, Nat.mul_left_comm]
+      have hb : radix * radix * (x.l2.toNat + radix * x.l3.toNat) * (radix * (radix * y.l2.toNat)) =
+          (x.l2.toNat + radix * x.l3.toNat) * y.l2.toNat * modulus := by
+        have hm : modulus = radix * radix * radix * radix := rfl
+        rw [hm]
+        simp only [Nat.mul_assoc, Nat.mul_left_comm, Nat.mul_comm]
+      rw [ha, hb]
+    have hterm3 : x.toNat * (radix * (radix * (radix * y.l3.toNat))) =
+        radix * (radix * (radix * (x.l0.toNat * y.l3.toNat))) +
+        (x.l1.toNat + radix * (x.l2.toNat + radix * x.l3.toNat)) * y.l3.toNat * modulus := by
+      conv => lhs; rw [hx_decomp]
+      rw [Nat.add_mul]
+      have ha : x.l0.toNat * (radix * (radix * (radix * y.l3.toNat))) =
+          radix * (radix * (radix * (x.l0.toNat * y.l3.toNat))) := by
+        simp only [Nat.mul_left_comm]
+      have hb : radix * (x.l1.toNat + radix * (x.l2.toNat + radix * x.l3.toNat)) * (radix * (radix * (radix * y.l3.toNat))) =
+          (x.l1.toNat + radix * (x.l2.toNat + radix * x.l3.toNat)) * y.l3.toNat * modulus := by
+        have hm : modulus = radix * radix * radix * radix := rfl
+        rw [hm]
+        simp only [Nat.mul_assoc, Nat.mul_left_comm, Nat.mul_comm]
+      rw [ha, hb]
+    rw [hterm1, hterm2, hterm3]
+    simp only [Nat.add_mul]
+    omega
+  rw [hxy, Nat.add_mul_mod_self_right]
+
+/-- Full 256×256 multiplication (including all `fits64` fast paths) agrees with
+    arithmetic modulo `2^256`. -/
+theorem toNat_mul (x y : U256) : (mul x y).toNat = (x.toNat * y.toNat) % modulus := by
+  unfold mul
+  by_cases hxy : (x.fits64 && y.fits64) = true
+  · simp only [hxy, ↓reduceIte]
+    simp only [Bool.and_eq_true, fits64_iff] at hxy
+    have hxl : x.toNat = x.l0.toNat := by
+      have := toNat_eq_limbs x
+      have hx0 := x.l0.toNat_lt; have hx1 := x.l1.toNat_lt
+      have hx2 := x.l2.toNat_lt; have hx3 := x.l3.toNat_lt
+      simp only [radix, Nat.reducePow] at hxy this ⊢; omega
+    have hyl : y.toNat = y.l0.toNat := by
+      have := toNat_eq_limbs y
+      have hy0 := y.l0.toNat_lt; have hy1 := y.l1.toNat_lt
+      have hy2 := y.l2.toNat_lt; have hy3 := y.l3.toNat_lt
+      simp only [radix, Nat.reducePow] at hxy this ⊢; omega
+    rw [toNat_eq_limbs, hxl, hyl]
+    have hmh := toNat_mulHigh x.l0 y.l0
+    have hlt : x.l0.toNat * y.l0.toNat < modulus := by
+      have h1 := x.l0.toNat_lt; have h2 := y.l0.toNat_lt
+      have hprod := Nat.mul_lt_mul_of_lt_of_lt h1 h2
+      exact Nat.lt_of_lt_of_le hprod (by decide)
+    rw [Nat.mod_eq_of_lt hlt, ← hmh]
+    simp only [UInt64.reduceToNat, Nat.mul_zero, Nat.add_zero]
+    rw [Nat.mul_comm radix, Nat.add_comm]
+  · have hxyF : (x.fits64 && y.fits64) = false := Bool.eq_false_iff.mpr hxy
+    simp only [hxyF, Bool.false_eq_true, ↓reduceIte]
+    by_cases hy : y.fits64 = true
+    · simp only [hy, ↓reduceIte, toNat_mulLimb]
+      have hy' := (fits64_iff y).mp hy
+      have hyl : y.toNat = y.l0.toNat := by
+        have := toNat_eq_limbs y
+        have hy0 := y.l0.toNat_lt; have hy1 := y.l1.toNat_lt
+        have hy2 := y.l2.toNat_lt; have hy3 := y.l3.toNat_lt
+        simp only [radix, Nat.reducePow] at hy' this ⊢; omega
+      rw [hyl]
+    · have hyF : y.fits64 = false := Bool.eq_false_iff.mpr hy
+      simp only [hyF, Bool.false_eq_true, ↓reduceIte]
+      by_cases hx : x.fits64 = true
+      · simp only [hx, ↓reduceIte, toNat_mulLimb]
+        have hx' := (fits64_iff x).mp hx
+        have hxl : x.toNat = x.l0.toNat := by
+          have := toNat_eq_limbs x
+          have hx0 := x.l0.toNat_lt; have hx1 := x.l1.toNat_lt
+          have hx2 := x.l2.toNat_lt; have hx3 := x.l3.toNat_lt
+          simp only [radix, Nat.reducePow] at hx' this ⊢; omega
+        rw [hxl, Nat.mul_comm]
+      · have hxF : x.fits64 = false := Bool.eq_false_iff.mpr hx
+        simp only [hxF, Bool.false_eq_true, ↓reduceIte]
+        exact toNat_mulWide x y
+
+theorem mul_eq_mulWide (x y : U256) : mul x y = mulWide x y :=
+  eq_of_toNat_eq (by rw [toNat_mul, toNat_mulWide])
+
+/-- Overflow-free modular addition for operands already reduced below `n`. -/
+theorem toNat_addReduced {x y n : U256} (hx : x.toNat < n.toNat) (hy : y.toNat < n.toNat) :
+    (addReduced x y n).toNat = (x.toNat + y.toNat) % n.toNat := by
+  have hn := toNat_lt n
+  unfold addReduced
+  have hgap : (sub n y).toNat = n.toNat - y.toNat := by
+    rw [toNat_sub]
+    have : n.toNat + modulus - y.toNat = (n.toNat - y.toNat) + modulus := by omega
+    rw [this, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+  by_cases hlt : ult x (sub n y) = true
+  · have hlt' := (ult_iff x (sub n y)).mp hlt
+    rw [hgap] at hlt'
+    simp only [hlt, ↓reduceIte, toNat_add]
+    rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  · have hge : ¬ x.toNat < n.toNat - y.toNat := fun h => hlt ((ult_iff x (sub n y)).mpr (by omega))
+    simp only [Bool.eq_false_iff.mpr hlt, Bool.false_eq_true, ↓reduceIte, toNat_sub, hgap]
+    have hsum : x.toNat + y.toNat = (x.toNat - (n.toNat - y.toNat)) + n.toNat := by omega
+    have hsub : x.toNat + modulus - (n.toNat - y.toNat) = (x.toNat - (n.toNat - y.toNat)) + modulus := by omega
+    rw [hsub, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega), hsum, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+
 end U256
 end Guillotine

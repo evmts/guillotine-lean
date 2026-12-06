@@ -5,7 +5,7 @@
 namespace Guillotine
 
 theorem toUSize_toNat_le (n : Nat) : n.toUSize.toNat ≤ n := by
-  show (USize.ofNat n).toNat ≤ n
+  change (USize.ofNat n).toNat ≤ n
   rw [USize.toNat_ofNat']
   exact Nat.mod_le _ _
 

@@ -117,4 +117,55 @@ def storeLimbsU (mem : ByteArray) (off l0 l1 l2 l3 : UInt64) : ByteArray :=
 @[inline] def storeByte (mem : ByteArray) (off : Nat) (word : U256) : ByteArray :=
   mem.set! off word.l0.toUInt8
 
+/-! ### Memory operation invariants -/
+
+theorem loadWordFast_eq_loadWord (data : ByteArray) (off : Nat) :
+    loadWordFast data off = loadWord data off := by
+  unfold loadWordFast
+  by_cases h : off + 32 ≤ data.size
+  · simp only [loadWord, h, ↓reduceDIte]
+  · simp only [h, ↓reduceDIte]
+
+theorem loadCalldata_eq_zero_of_not_fits64 (data : ByteArray) (off : U256) (h : off.fits64 = false) :
+    loadCalldata data off = 0 := by
+  simp [loadCalldata, h]
+
+private theorem size_byteArray_set! (a : ByteArray) (i : Nat) (v : UInt8) :
+    (a.set! i v).size = a.size := by
+  cases a
+  simp [ByteArray.set!, ByteArray.size]
+
+private theorem size_setByte (a : ByteArray) (i : UInt64) (v : UInt8) :
+    (setByte a i v).size = a.size := by
+  unfold setByte
+  dsimp only
+  split
+  · cases a
+    exact Array.size_uset _
+  · rfl
+
+private theorem size_writeLimb (mem : ByteArray) (off : Nat) (value : UInt64) :
+    (writeLimb mem off value).size = mem.size := by
+  simp only [writeLimb, size_byteArray_set!]
+
+private theorem size_putLimb (mem : ByteArray) (off value : UInt64) :
+    (putLimb mem off value).size = mem.size := by
+  simp only [putLimb, size_setByte]
+
+@[simp] theorem size_storeByte (mem : ByteArray) (off : Nat) (word : U256) :
+    (storeByte mem off word).size = mem.size :=
+  size_byteArray_set! mem off word.l0.toUInt8
+
+@[simp] theorem size_storeLimbs (mem : ByteArray) (off : Nat) (l0 l1 l2 l3 : UInt64) :
+    (storeLimbs mem off l0 l1 l2 l3).size = mem.size := by
+  simp only [storeLimbs, size_writeLimb]
+
+@[simp] theorem size_storeWord (mem : ByteArray) (off : Nat) (word : U256) :
+    (storeWord mem off word).size = mem.size :=
+  size_storeLimbs mem off word.l0 word.l1 word.l2 word.l3
+
+@[simp] theorem size_storeLimbsU (mem : ByteArray) (off l0 l1 l2 l3 : UInt64) :
+    (storeLimbsU mem off l0 l1 l2 l3).size = mem.size := by
+  simp only [storeLimbsU, size_putLimb]
+
 end Guillotine.Memory

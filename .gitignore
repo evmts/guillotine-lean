@@ -10,3 +10,5 @@ zig-out/
 *.jar
 *.wasm
 *.profraw
+__pycache__/
+*.pyc
