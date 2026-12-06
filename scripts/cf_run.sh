@@ -8,7 +8,7 @@ CFBOX="$HOME/.vibe-orch/bin/cfbox"
 NEED_EEST="${NEED_EEST:-0}"
 NEED_BENCH="${NEED_BENCH:-0}"
 USE_BUILD_CACHE="${USE_BUILD_CACHE:-0}"
-CMD="${*:-lean --version && lake build}"
+CMD="$*"
 
 LEAN_URL=$("$CFBOX" sign --hours 24 cache/guillotine-lean-toolchain.tzst)
 DEPS_URL=$("$CFBOX" sign --hours 24 cache/guillotine-cc-deps.tzst)
@@ -17,7 +17,7 @@ GUIL_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-guillotine-bins.tzst)
 W45_URL=$("$CFBOX" sign --hours 24 cache/evm2-turbo-workloads-45.tzst)
 BUILD_URL=$("$CFBOX" sign --hours 24 cache/guillotine-lean-build.tzst)
 
-"$CFBOX" run --cpu 4 --r2 \
+exec "$CFBOX" run --cpu 4 --r2 \
   --env "LEAN_URL=$LEAN_URL" \
   --env "DEPS_URL=$DEPS_URL" \
   --env "EEST_URL=$EEST_URL" \
@@ -60,5 +60,23 @@ export PATH="/opt/elan/bin:$PATH"
 export EVM_DEPS=/opt/evm-deps
 export EEST_DIR=/tmp/eest/fixtures/state_tests
 cd /work
-eval "$CMD"
+if [[ -n "$CMD" ]]; then
+  eval "$CMD"
+else
+  lean --version
+  targets=(Guillotine guillotine-lean-test precompile-tests)
+  if [[ "$NEED_EEST" == "1" ]]; then targets+=(guillotine-lean-eest); fi
+  if [[ "$NEED_BENCH" == "1" ]]; then targets+=(guillotine-lean-bench); fi
+  lake build "${targets[@]}"
+  .lake/build/bin/guillotine-lean-test
+  .lake/build/bin/precompile-tests
+  if [[ "$NEED_EEST" == "1" ]]; then
+    for tier in adaptive 0 1; do
+      .lake/build/bin/guillotine-lean-eest --dir "$EEST_DIR" --tier "$tier"
+    done
+  fi
+  if [[ "$NEED_BENCH" == "1" ]]; then
+    python3 scripts/parity.py --samples 1
+  fi
+fi
 '

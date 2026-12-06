@@ -1,7 +1,16 @@
-# `guillotine-lean`
+# guillotine-lean
 
-> **Note:** This EVM is built to pass 100% of the official Ethereum state tests (66,652 / 66,652 EEST `tests@v21.0.3`, Frontier through Osaka), but its primary purpose is as an experimental cross-language testbed to benchmark, cross-pollinate optimizations, and help improve the official Zig implementation ([`evmts/guillotine`](https://github.com/evmts/guillotine)). That said, it is MIT-licensed — feel free to fork and build on it!
+**guillotine-lean passes all 66,652 official Ethereum state tests in EEST `tests@v21.0.3` from Frontier through Osaka**, in adaptive mode, forced Tier 0 and forced Tier 1. Its primary purpose is to serve as an experimental cross-language testbed for improving the [official Zig Guillotine EVM](https://github.com/evmts/guillotine). The project is MIT-licensed, and anyone is welcome to fork it.
 
-Open-source **Lean 4 (v4.35.0)** implementation of the **Guillotine EVM** interpreter.
+The native interpreter is written in Lean 4.35.0. Cold frames validate JUMPDESTs on demand. Tier 1 compiles an opcode schedule with fused handlers. The Lean implementation owns the four-limb word type, memory, accounts, storage, access lists, journal and bytecode analysis. Heavy cryptographic precompiles use C bindings.
 
-*Status: bootstrapping — full implementation, 66,652-case EEST verification, canonical cross-EVM tracing, and Cloudflare benchmarks in progress.*
+## Verification
+
+Run the unit tests and proofs inside the project's Cloudflare Container. The fixture runner retrieves the pinned EEST archive inside the container and checks transaction validation, receipts when present, log hashes and post-state trie roots.
+
+```sh
+./scripts/cf_run.sh
+NEED_EEST=1 ./scripts/cf_run.sh
+```
+
+The EEST archive contains 10,693 fixture files. Its 16,907 Amsterdam entries are outside the Frontier–Osaka interval and reported separately.

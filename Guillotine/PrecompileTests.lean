@@ -41,13 +41,13 @@ private def testKeccak : IO Unit := do
     let expected := hex digest
     expect s!"Keccak-256 {len} bytes" (Keccak.hash input == expected)
     expect s!"Keccak-256 big-endian result {len}" (Keccak.hashWord input == Bytes.toNat expected)
-  let prefix := hex "aabb"
+  let leadBytes := hex "aabb"
   for n in [0, 1, 31, 4095, 4096, 4097, 10000] do
-    let padded := Bytes.appendZeros prefix n
+    let padded := Bytes.appendZeros leadBytes n
     expect "zero slab size" (padded.size == 2 + n)
-    expect "zero slab bytes" (padded.extract 0 2 == prefix && padded.extract 2 padded.size == Bytes.zeros n)
-  expect "zero-sized huge range" ((Bytes.sliceZ prefix (2^256-1) 0).isEmpty)
-  expect "slice crosses end" (Bytes.sliceZ prefix 1 3 == hex "bb0000")
+    expect "zero slab bytes" (padded.extract 0 2 == leadBytes && padded.extract 2 padded.size == Bytes.zeros n)
+  expect "zero-sized huge range" ((Bytes.sliceZ leadBytes (2^256-1) 0).isEmpty)
+  expect "slice crosses end" (Bytes.sliceZ leadBytes 1 3 == hex "bb0000")
 
 def run : IO Unit := do
   testKeccak
