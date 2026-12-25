@@ -1,0 +1,21 @@
+{
+ "fetched_utc": "2026-12-25T05:45:24Z",
+ "crates": [
+  {
+   "name": "revm",
+   "downloads": 12191733,
+   "recent_downloads": 2498342,
+   "max_version": "43.0.3",
+   "updated_at": "2026-09-24T07:26:35.580724Z",
+   "url": "https://crates.io/api/v1/crates/revm"
+  },
+  {
+   "name": "evm",
+   "downloads": 1815691,
+   "recent_downloads": 173687,
+   "max_version": "1.2.0",
+   "updated_at": "2026-11-27T12:05:54.935411Z",
+   "url": "https://crates.io/api/v1/crates/evm"
+  }
+ ]
+}
