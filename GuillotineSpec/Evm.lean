@@ -448,16 +448,19 @@ def runObserved [Monad m] (observe : Event → m Unit) (ctx : Ctx) (fuel : Nat) 
 def invokeTx (ctx : Ctx) (pre : State) (sender : Nat) (to : Option Nat) (nonce value gas : Nat)
     (data : Bytes) : Outcome × State := Id.run do
   if let some target := to then
+    -- Read the checkpoint before the first write. Reading it afterwards keeps
+    -- `pre` alive, and that write then copies the whole prestate.
+    let cp := pre.checkpoint
     let s := openCall ctx.fork pre sender target value
     if let some o := precompileOutcome ctx.fork target gas data then
-      return (o,settleChild o s pre.checkpoint)
+      return (o,settleChild o s cp)
     let code := s.code target
     let (code,s) := match delegateTarget ctx.fork code with
       | some a => (delegatedCode ctx.fork s a,s.warmAddr a)
       | none => (code,s)
     let fr : Frame := { code, gas, address := target, caller := sender, value, calldata := data, isStatic := false }
     let (o,s) := run ctx (gas+1040) fr s
-    return (o,settleChild o s pre.checkpoint)
+    return (o,settleChild o s cp)
   else
     let addr := createAddress sender nonce data none
     let s := if Gas.hasAccessLists ctx.fork then pre.warmAddr addr else pre

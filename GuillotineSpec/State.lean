@@ -55,6 +55,9 @@ structure State where
   accountIndex : Std.HashMap Nat Nat := {}
   slots : Array Slot := #[]
   slotIndex : Std.HashMap (Nat × Nat) Nat := {}
+  /-- Positions in `slots`, grouped by account. Rows are only ever appended, and
+      `rollback` keeps them, so this index needs no journal entry. -/
+  accountSlots : Std.HashMap Nat (Array Nat) := {}
   journal : Array Undo := #[]
   logs : Array Log := #[]
   refund : Int := 0
@@ -91,7 +94,8 @@ private def updateSlot (st : State) (a k : Nat) (change : Slot → Slot) : State
     let old : Slot := { addr := a, key := k }
     let i := st.slots.size
     { st with slots := st.slots.push (change old), journal := st.journal.push (.slot i old),
-              slotIndex := st.slotIndex.insert (a,k) i }
+              slotIndex := st.slotIndex.insert (a,k) i,
+              accountSlots := st.accountSlots.alter a fun is => some ((is.getD #[]).push i) }
 
 /-- Everything SLOAD and SSTORE need from one hash probe. -/
 structure Probe where
@@ -112,7 +116,11 @@ def probeSlot (st : State) (a k : Nat) (warm : Bool) : Probe :=
        i, true, s.value, s.original, true⟩
     else ⟨st, i, true, s.value, s.original, false⟩
   | none =>
-    if warm then ⟨st.updateSlot a k fun r => { r with warm := true }, st.slots.size, true, 0, 0, true⟩
+    if warm then
+      -- Read the position before the update. Reading it afterwards keeps the old
+      -- state alive, and appending the row then copies every loaded slot.
+      let i := st.slots.size
+      ⟨st.updateSlot a k fun r => { r with warm := true }, i, true, 0, 0, true⟩
     else ⟨st, 0, false, 0, 0, false⟩
 
 /-- Write a slot located by `probeSlot` without probing again. -/
@@ -140,6 +148,9 @@ def account? (st : State) (a : Nat) : Option Account := (st.row a).account
 def balance (st : State) (a : Nat) : Nat := ((st.account? a).getD {}).balance
 def code (st : State) (a : Nat) : Bytes := ((st.account? a).getD {}).code
 def sload (st : State) (a k : Nat) : Nat := (st.slot a k).value
+/-- The loaded slots of one account, in load order. -/
+def slotsOf (st : State) (a : Nat) : Array Slot :=
+  (st.accountSlots.getD a #[]).map fun i => st.slots[i]!
 def tload (st : State) (a k : Nat) : Nat := (st.slot a k).transient
 
 def setAccount (st : State) (a : Nat) (v : Option Account) : State :=
@@ -193,8 +204,8 @@ def finalizeTxState (fork : Fork) (st : State) : State := Id.run do
   for r in st.accountRows do
     if r.destruct || (fork.atLeast .spuriousDragon && r.touched && (r.account.any Account.isEmpty)) then
       s := s.setAccount r.addr none
-      for slot in st.slots do
-        if slot.addr == r.addr && slot.value != 0 then s := s.sstore r.addr slot.key 0
+      for slot in st.slotsOf r.addr do
+        if slot.value != 0 then s := s.sstore r.addr slot.key 0
   return s
 
 end Evm

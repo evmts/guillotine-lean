@@ -38,7 +38,7 @@ NEED_BENCH=1 ./scripts/cf_run.sh 'lake exe guillotine-lean-bench --workload /tmp
 
 ## Proofs
 
-All **73 public theorems** (105 user-written theorems total; 236 kernel theorem declarations and 752 definitions across `Guillotine` and `GuillotineSpec`) are checked directly by the Lean 4.35.0 kernel under [`warningAsError := true` and 11 active linters](lakefile.lean#L7-L20), with zero `sorry`, zero custom axioms, zero `native_decide`/`bv_decide`, and zero `unsafe`/`implemented_by` escape hatches.
+All **73 public theorems** (105 user-written theorems total; 236 kernel theorem declarations and 754 definitions across `Guillotine` and `GuillotineSpec`) are checked directly by the Lean 4.35.0 kernel under [`warningAsError := true` and 11 active linters](lakefile.lean#L7-L20), with zero `sorry`, zero custom axioms, zero `native_decide`/`bv_decide`, and zero `unsafe`/`implemented_by` escape hatches.
 
 ### Verified properties
 
