@@ -1,4 +1,4 @@
-import Std
+-- `Init` suffices. `import Std` would link the whole library into programs that need none of it.
 import Guillotine.Unchecked
 
 namespace Guillotine

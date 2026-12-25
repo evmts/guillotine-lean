@@ -41,13 +41,41 @@ if ! command -v zstd >/dev/null 2>&1 || ! command -v clang >/dev/null 2>&1 || ! 
   apt-get update -qq && apt-get install -y -qq zstd clang lld libgmp-dev libssl-dev python3 > /dev/null
 fi
 mkdir -p /opt /tmp/bins /tmp/workloads /tmp/eest
+cd /work
+cached() {
+  local code
+  code=$(curl --retry 2 -sS -o /dev/null -w "%{http_code}" -r 0-0 "$1") || exit 1
+  case "$code" in
+    200|206) return 0 ;;
+    404) return 1 ;;
+    *) echo "R2 bundle check failed (HTTP $code)" >&2; exit 1 ;;
+  esac
+}
+unpack() {
+  curl --retry 2 -fsS "$1" -o "$2/package.tzst"
+  tar --zstd -xf "$2/package.tzst" -C "$2"
+  rm "$2/package.tzst"
+}
+
 PIDS=()
-curl -fsS "$LEAN_URL" | zstd -dcq | tar -xf - -C / &
+(
+  if cached "$LEAN_URL"; then
+    unpack "$LEAN_URL" /
+  else
+    # Pin the release archive, and stop if the project changes its toolchain.
+    grep -qxF "leanprover/lean4:v4.35.0" lean-toolchain
+    curl -fLsS --retry 3 https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst -o /tmp/lean.tar.zst
+    echo "7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d  /tmp/lean.tar.zst" | sha256sum -c -
+    mkdir -p /opt/lean
+    tar --zstd -xf /tmp/lean.tar.zst --strip-components=1 -C /opt/lean
+    rm /tmp/lean.tar.zst
+  fi
+) &
 PIDS+=($!)
-curl -fsS "$DEPS_URL" | zstd -dcq | tar -xf - -C /opt &
+(if cached "$DEPS_URL"; then unpack "$DEPS_URL" /opt; else ./scripts/deps.sh; fi) &
 PIDS+=($!)
 if [[ "$NEED_EEST" == "1" ]]; then
-  curl -fsS "$EEST_URL" | zstd -dcq | tar -xf - -C /tmp/eest &
+  (if cached "$EEST_URL"; then unpack "$EEST_URL" /tmp/eest; else ./scripts/fixtures.sh eest; fi) &
   PIDS+=($!)
 fi
 if [[ "$NEED_BENCH" == "1" ]]; then
@@ -63,7 +91,7 @@ fi
 for p in "${PIDS[@]}"; do wait "$p"; done
 
 export ELAN_HOME=/opt/elan
-export PATH="/opt/elan/bin:$PATH"
+export PATH="/opt/elan/bin:$PATH:/opt/lean/bin"
 export EVM_DEPS=/opt/evm-deps
 export EEST_DIR=/tmp/eest/fixtures/state_tests
 cd /work

@@ -443,31 +443,39 @@ def observedLoop [Monad m] (emit : Event → m Unit) (ctx : Ctx) :
 def runObserved [Monad m] (observe : Event → m Unit) (ctx : Ctx) (fuel : Nat) (fr : Frame) (st : State) :=
   observedLoop observe ctx fuel (primeFrame ctx fr) st
 
+/-- Pass the journal position explicitly so the caller releases the old state before execution. -/
+@[noinline] private def runTxCreation (ctx : Ctx) (s : State) (sender addr value gas : Nat)
+    (data : Bytes) (cp : Nat) : Outcome × State := Id.run do
+  let fr : Frame := { code := data, gas, address := addr, caller := sender, value,
+                      calldata := ByteArray.empty, isStatic := false }
+  let (o,s) := run ctx (gas+1040) fr (createAccount s ctx.fork sender addr value)
+  let (o,s) := depositCode ctx.fork addr o s
+  return (o,settleChild o s cp)
+
 /-- Raw message or creation after upfront payment, sender nonce increment and
     authorization processing. Execution failure rolls back only call effects. -/
 def invokeTx (ctx : Ctx) (pre : State) (sender : Nat) (to : Option Nat) (nonce value gas : Nat)
     (data : Bytes) : Outcome × State := Id.run do
   if let some target := to then
+    -- Read the checkpoint before the first write. Reading it afterwards keeps
+    -- `pre` alive, and that write then copies the whole prestate.
+    let cp := pre.checkpoint
     let s := openCall ctx.fork pre sender target value
     if let some o := precompileOutcome ctx.fork target gas data then
-      return (o,settleChild o s pre.checkpoint)
+      return (o,settleChild o s cp)
     let code := s.code target
     let (code,s) := match delegateTarget ctx.fork code with
       | some a => (delegatedCode ctx.fork s a,s.warmAddr a)
       | none => (code,s)
     let fr : Frame := { code, gas, address := target, caller := sender, value, calldata := data, isStatic := false }
     let (o,s) := run ctx (gas+1040) fr s
-    return (o,settleChild o s pre.checkpoint)
+    return (o,settleChild o s cp)
   else
     let addr := createAddress sender nonce data none
     let s := if Gas.hasAccessLists ctx.fork then pre.warmAddr addr else pre
     if collision s addr then return (emptyOutcome .failure 0,s)
     let cp := s.checkpoint
-    let fr : Frame := { code := data, gas, address := addr, caller := sender, value,
-                        calldata := ByteArray.empty, isStatic := false }
-    let (o,s) := run ctx (gas+1040) fr (createAccount s ctx.fork sender addr value)
-    let (o,s) := depositCode ctx.fork addr o s
-    return (o,settleChild o s cp)
+    return runTxCreation ctx s sender addr value gas data cp
 
 end Evm
 end GuillotineSpec

@@ -1,6 +1,7 @@
 import Guillotine
 import Guillotine.U256Tests
 import Guillotine.TrieTests
+import Guillotine.StateTests
 import Guillotine.TransactionTests
 
 open Guillotine GuillotineSpec Evm
@@ -19,9 +20,10 @@ private def execute (code : String) (gas : Nat) (tier := Tier.adaptive)
   let st := State.ofLists [(0x1000, {code := bytes})] []
   invokeTx (context fork tier) st 0x200 (some 0x1000) 0 0 gas ByteArray.empty
 
-def main : IO Unit := do
+private def unitTests : IO Unit := do
   U256Tests.run
   TrieTests.run
+  StateTests.run
   TransactionTests.run
   for tier in [Tier.reference,.tier0,.tier1,.adaptive] do
     let (o,_) := execute "600360040160005260206000f3" 100 tier
@@ -100,3 +102,11 @@ def main : IO Unit := do
   expect "undo current, transient, warm and balance" (s.sload 1 1 == 99 && s.tload 1 1 == 0 &&
     !s.isWarmSlot 1 1 && s.balance 1 == 50)
   IO.println "Interpreter, arithmetic, journal and trie tests passed"
+
+/-- The two flags are the child processes started by `StateTests.run`. -/
+def main (args : List String) : IO Unit := do
+  match args with
+  | [] => unitTests
+  | ["--state-linear"] => StateTests.linear
+  | ["--state-shared"] => StateTests.shared
+  | _ => throw (IO.userError "usage: guillotine-lean-test")

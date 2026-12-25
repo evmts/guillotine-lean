@@ -86,7 +86,7 @@ def createAddress (creator nonce : Nat) (init : Bytes) (salt : Option Nat) : Nat
 
 def collision (st : State) (addr : Nat) : Bool :=
   let a := (st.account? addr).getD {}
-  a.nonce != 0 || a.code.size != 0 || st.slots.any (fun s => s.addr == addr && s.value != 0)
+  a.nonce != 0 || a.code.size != 0 || (st.slotsOf addr).any (·.value != 0)
 
 def createAccount (st : State) (fork : Fork) (sender addr value : Nat) : State :=
   let account : Account := {balance := st.balance addr, nonce := if fork.atLeast .spuriousDragon then 1 else 0}

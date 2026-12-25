@@ -35,11 +35,20 @@ lean_lib GuillotineSpec
 -- Repository-wide kernel axiom & vacuity audit (`Lean.collectAxioms` over every declaration).
 lean_lib GuillotineLint
 
+/-- Programs that import `Lean.Data.Json` start by calling `lean_initialize`. The default
+    definition initializes every `Lean` module and so links the whole compiler and elaborator.
+    The toolchain's `libinitialize_minimal.a` initializes only what the runtime itself needs;
+    each imported module still initializes its own imports. It is sound for programs that never
+    elaborate Lean source. -/
+def withoutElaborator : Array String := #["-linitialize_minimal"]
+
 lean_exe «guillotine-lean-eest» where
   root := `Eest
+  moreLinkArgs := withoutElaborator
 
 lean_exe «guillotine-lean-bench» where
   root := `Bench
+  moreLinkArgs := withoutElaborator
 
 lean_exe «guillotine-lean-test» where
   root := `Tests
