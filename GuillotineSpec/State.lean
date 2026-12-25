@@ -1,4 +1,4 @@
-import Std.Data.HashMap
+import Std.Data.HashMap.Basic
 import GuillotineSpec.Hex
 import GuillotineSpec.Word256
 import GuillotineSpec.Gas
