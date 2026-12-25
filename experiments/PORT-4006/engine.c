@@ -151,6 +151,8 @@ static void readback(Frame *f, u64 at, u64 n) {
 static Acct *find(u64 a) { for (int i = 0; i < nacct; i++) if (accts[i].addr == a) return &accts[i]; return 0; }
 
 static Res run(const uint8_t *code, size_t len, u64 gas, int depth) {
+    int entry_warm[16];
+    for (int i = 0; i < nacct; ++i) entry_warm[i] = accts[i].warm;
     Frame *f = calloc(1, sizeof *f);
     uint8_t *jd = calloc(len + 1, 1);
     if (!f || !jd) die("out of memory");
@@ -192,7 +194,7 @@ static Res run(const uint8_t *code, size_t len, u64 gas, int depth) {
                     if (t[-4].l[0]) end = t[-3].l[0] + t[-4].l[0];
                     if (t[-6].l[0] && t[-5].l[0] + t[-6].l[0] > end) end = t[-5].l[0] + t[-6].l[0];
                     Acct *a = find(t[-2].l[0]);
-                    if (a && !a->warm) { c = stat = 2600; a->warm = 1; }
+                    if (a && !a->warm) { c = stat = 2600; }
                     else if (!a && t[-2].l[0] != 4) die("unknown call target");
                 }
             }
@@ -205,6 +207,10 @@ static Res run(const uint8_t *code, size_t len, u64 gas, int depth) {
         if (due("halt")) { seq++; break; }
         if (due("gas")) c++;
         if (bad || f->gas < c) { seq++; break; }      /* exceptional halt burns all gas */
+        if (op == 0xfa) {
+            Acct *target = find(t[-2].l[0]);
+            if (target) target->warm = 1;
+        }
         f->gas -= c; grow(f, end);
         u64 next = f->pc + 1; int made = 0; W a, b, v;
         a = need >= 1 ? t[-1] : small(0); b = need >= 2 ? t[-2] : small(0);
@@ -293,6 +299,7 @@ static Res run(const uint8_t *code, size_t len, u64 gas, int depth) {
         f->pc = next;
     }
 done:
+    if (!r.ok) for (int i = 0; i < nacct; ++i) accts[i].warm = entry_warm[i];
     free(f->mem); free(f); free(jd);
     return r;
 }

@@ -184,7 +184,7 @@ def main():
     args.engines = [(args.left, args.left_engine), (args.right, args.right_engine)]
     try:
         report = digest(args) if args.method == "digest" else stream(args, fast=args.method == "stream")
-    except (RuntimeError, ValueError, OSError) as error:
+    except (RuntimeError, ValueError, OSError, TypeError, KeyError, IndexError, AttributeError, subprocess.SubprocessError) as error:
         print(json.dumps({"error": str(error)}))
         return 2
     print(json.dumps(report, indent=1))

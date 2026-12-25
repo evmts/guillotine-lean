@@ -22,7 +22,7 @@ def boundaries(code):
 
 
 def valid_dest(code, dest):
-    return dest < len(code) and code[dest] == 0x5B and dest in boundaries(code)
+    return 0 <= dest < len(code) and code[dest] == 0x5B and dest in boundaries(code)
 
 
 def clear_window(code, dest):
@@ -37,20 +37,23 @@ def jump_trace(code, gas, tier):
         for pc in boundaries(code):
             if code[pc] == 0x5B:
                 tags[pc] = 0xC0
-            elif code[pc] == 0x60 and code[pc + 2] == 0x56:
+            elif code[pc] == 0x60 and pc + 2 < len(code) and code[pc + 2] == 0x56:
                 tags[pc] = 2
     pc, stack, steps = 0, [], []
     while True:
+        if pc >= len(code): return True, gas, steps, tags
         op, before = code[pc], gas
         if tags[pc] == 2 and op == 0x60 and gas >= 11:
             dest, gas, name = code[pc + 1], gas - 11, "PUSH1+JUMP"
+            if not valid_dest(code, dest): return False, 0, steps, tags
             if gas:  # compiled target also consumes its JUMPDEST, but only if payable
                 dest, gas, name = dest + 1, gas - 1, "PUSH1+JUMP+JUMPDEST"
             pc = dest
         elif op == 0x60 and gas >= 3:
-            stack.append(code[pc + 1])
+            stack.append(code[pc + 1] if pc + 1 < len(code) else 0)
             pc, gas, name = pc + 2, gas - 3, "PUSH1"
         elif op == 0x56 and gas >= 8:
+            if not stack: return False, 0, steps, tags
             dest = stack.pop()
             if not valid_dest(code, dest):
                 return False, 0, steps, tags
@@ -73,7 +76,7 @@ def run_plain(code):
         op = code[pc]
         nxt = pc + 1 + push_size(op)
         if op == 0x5F: st.append(0)
-        elif op == 0x60: st.append(code[pc + 1])
+        elif op == 0x60: st.append(code[pc + 1] if pc + 1 < len(code) else 0)
         elif op == 0x80: st.append(st[-1])
         elif op == 0x01: st.append(st.pop() + st.pop())
         elif op in (0x10, 0x11):
