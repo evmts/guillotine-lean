@@ -3,6 +3,7 @@ import Guillotine.U256Tests
 import Guillotine.TrieTests
 import Guillotine.StateTests
 import Guillotine.TransactionTests
+import Guillotine.Trace
 
 open Guillotine GuillotineSpec Evm
 
@@ -20,11 +21,87 @@ private def execute (code : String) (gas : Nat) (tier := Tier.adaptive)
   let st := State.ofLists [(0x1000, {code := bytes})] []
   invokeTx (context fork tier) st 0x200 (some 0x1000) 0 0 gas ByteArray.empty
 
+private def testFrame (code : String) (gas : Nat) : Frame :=
+  {code := (Hex.parseBytes code).get!, gas, address := 0x1000, caller := 0x200,
+   value := 0, calldata := .empty, isStatic := false}
+
+private def bounded (ctx : Ctx) (fr : Frame) (st : State) (fuel : Nat) (status : Status) :
+    IO Trace.Counters := do
+  let (plain,_) := Evm.run ctx fuel fr st
+  let counts ← IO.mkRef ({} : Trace.Counters)
+  let (seen,_) ← runObserved (Trace.count counts) ctx fuel fr st
+  expect s!"bounded execution {repr ctx.tier} {fuel} {repr status}"
+    (plain.status == status && seen.status == status && plain.gasLeft == seen.gasLeft && plain.output == seen.output)
+  counts.get
+
+private def fuelTests : IO Unit := do
+  let child := (Hex.parseBytes "600100").get!
+  let st := State.ofLists [(0x40, {code := child})] []
+  let call (gas : Nat) := {testFrame "fa00" 100000 with
+    stack := [0,0,0,0,0x40,gas].foldl (fun s n => Stack.push s (U256.ofNat n)) Stack.empty}
+  let create := {testFrame "f000" 100000 with
+    memory := child ++ Bytes.zeros 29
+    stack := [3,0,0].foldl (fun s n => Stack.push s (U256.ofNat n)) Stack.empty}
+  for tier in [Tier.reference,.tier0,.tier1,.adaptive] do
+    let ctx := context .osaka tier
+    for fr in [call 4096,create] do
+      let c ← bounded ctx fr st 2 .outOfFuel
+      expect "no parent STOP after fuel exhaustion" (c.ops[0]! == 0)
+      discard <| bounded ctx fr st 3 .success
+    let c ← bounded ctx (call 1) st 2 .success
+    expect "child out of gas resumes parent" (c.ops[0]! == 1)
+
+private def countedLoop := "5f5b6001018060041160015760005260206000f3"
+
+private def dispatchTests : IO Unit := do
+  let copy := {testFrame "5e00" 6 with
+    memory := (Bytes.zeros 31).push 42
+    stack := [1,31,0].foldl (fun s n => Stack.push s (U256.ofNat n)) Stack.empty}
+  for fork in [Fork.cancun, .osaka] do
+    let (after,spent) := Hot.run (context fork .tier0).flags 2 copy
+    expect "steady MCOPY stays in the hot loop"
+      (spent == 1 && after.pc == 1 && after.gas == 0 && after.memory[0]! == 42)
+  let jump := testFrame "6003565b00" 12
+  let cold := context .osaka .adaptive
+  let warm := {cold with schedules := [((.osaka,jump.code), (compileAll true jump.code).1)]}
+  let c ← bounded warm jump {} 2 .success
+  expect "warm jump consumes destination" (c.total == 4 && c.dispatches == 2 && c.ops[0x5b]! == 1)
+  let c ← bounded warm {jump with gas := 11} {} 2 .failure
+  expect "unpaid destination dispatched separately" (c.total == 3 && c.dispatches == 2)
+  let c ← bounded cold jump {} 4 .success
+  expect "first cold arrival" (c.total == 4 && c.dispatches == 4 && c.proofs == 1)
+  let loop := testFrame countedLoop 133
+  let c ← bounded (context .osaka .tier0) loop {} 36 .success
+  expect "two repeated tier 0 jumps" (c.total == 38 && c.dispatches == 36 && c.promotions == 0)
+  let c ← bounded cold loop {} 35 .success
+  expect "third taken arrival promotes" (c.total == 38 && c.dispatches == 35 &&
+    c.promotions == 1 && c.blocks == 1 && c.fusions.getD "PUSH_JUMPI" 0 == 1)
+  let c ← bounded cold (testFrame "5f5b6001018060051160015760005260206000f3" 162) {} 39 .success
+  expect "jump after promotion consumes destination" (c.total == 46 && c.dispatches == 39 && c.promotions == 1)
+
 private def unitTests : IO Unit := do
   U256Tests.run
   TrieTests.run
   StateTests.run
   TransactionTests.run
+  fuelTests
+  dispatchTests
+  let data := (Hex.parseBytes "010203040506070809").get!
+  for i in [:8] do
+    for off in [data.size - i - 1, data.size, Gas.u64Max - i] do
+      expect s!"padded limb at {off}" (Memory.limbAtU data off.toUInt64 == Memory.limbAt data off)
+  let repaired := [("600360048091015f5260205ff3", 7, "DUP1_SWAP2_ADD"),
+                   ("602a60405260208001515f5260205ff3", 42, "DUP_ADD_MLOAD"),
+                   ("60056003811015600b57005b5f5260205ff3", 5, "ISZERO_PUSH_JUMPI"),
+                   ("6001600a57005b5f80fd5b60075f5260205ff3", 7, "PUSH_JUMPI"),
+                   (countedLoop, 4, "PUSH_JUMPI")]
+  for (bytes, value, fusion) in repaired do
+    let c ← bounded (context .osaka .tier1) (testFrame bytes 133) {} 100 .success
+    expect s!"reached {fusion}" (c.fusions.getD fusion 0 > 0)
+    for tier in [Tier.reference,.tier0,.tier1,.adaptive] do
+      let (o,_) := execute bytes 133 tier
+      expect s!"successful result {bytes}" (o.status == .success && o.output == Bytes.ofNatBE value 32 &&
+        (bytes != countedLoop || o.gasLeft == 0))
   for tier in [Tier.reference,.tier0,.tier1,.adaptive] do
     let (o,_) := execute "600360040160005260206000f3" 100 tier
     expect "add, memory, return" (o.status == .success && o.gasLeft == 76 && Bytes.toNat o.output == 7)
@@ -44,23 +121,18 @@ private def unitTests : IO Unit := do
     expect "CREATE" (o.status == .success && Bytes.toNat o.output == createAddress 0x1000 0 ByteArray.empty none)
   -- Each fusion must match its logical opcodes, including every intermediate
   -- out-of-gas boundary, stack overflow during DUP/PUSH and memory expansion.
-  for bytes in ["60038091015f5260205ff3", "600360048091025f5260205ff3",
+  for bytes in repaired.map (·.1) ++ ["600360048091025f5260205ff3",
                 "60805f535f5160c01d5f5260205ff3", "60805f535f5160ff1d5f5260205ff3",
-                "60208001515f5260205ff3",
                 -- PUSH+binary operations, comparison guards and static jumps
                 "6007600a03600302600504610100065f5260205ff3",
                 "600160021b60ff1c60011d6003106004116005145f5260205ff3",
-                "60056003811015600e57005b5f5260205ff3",
                 "5f15600657005b602a5f5260205ff3",
-                "6001600957005b5f80fd5b60075f5260205ff3",
                 -- DUP DUP comparison, POP POP, SWAP1 POP, address mask
                 "600360058081105f52818111602052505060405ff3",
                 "600160029050805f5260205ff3",
                 "5f1973ffffffffffffffffffffffffffffffffffffffff165f5260205ff3",
                 -- PUSH MSTORE and PUSH MLOAD on fresh and existing memory
                 "602a60405260405160605260806040f3",
-                -- a counted loop whose head is compiled on its third arrival
-                "5f5b6001018060081060025760005260206000f3",
                 -- memory, hashing and calldata copies with expansion
                 "60ff5f5360205f2060205260406020205f5260205ff3",
                 "60206000600037602060006020396040515f5260405ff3"] do
@@ -103,10 +175,14 @@ private def unitTests : IO Unit := do
     !s.isWarmSlot 1 1 && s.balance 1 == 50)
   IO.println "Interpreter, arithmetic, journal and trie tests passed"
 
-/-- The two flags are the child processes started by `StateTests.run`. -/
+/-- State linearity controls and a fixed-width workload for the RLP scaling check. -/
 def main (args : List String) : IO Unit := do
   match args with
   | [] => unitTests
   | ["--state-linear"] => StateTests.linear
   | ["--state-shared"] => StateTests.shared
+  | ["--rlp-keys", count] =>
+    let some n := count.toNat? | throw (IO.userError "invalid key count")
+    let keys := List.replicate n (Rlp.Item.str (Bytes.zeros 32))
+    IO.println (Rlp.encodeItems keys).size
   | _ => throw (IO.userError "usage: guillotine-lean-test")

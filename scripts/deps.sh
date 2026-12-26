@@ -7,6 +7,8 @@ set -euo pipefail
 }
 
 unset DEPS_URL EEST_URL GUIL_URL W45_URL
+source /work/scripts/prerequisites.sh
+ensure_native_build
 prefix=/opt/evm-deps
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

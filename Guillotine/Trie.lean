@@ -1,9 +1,10 @@
 import GuillotineSpec.Rlp
 import GuillotineSpec.Keccak
+import GuillotineSpec.State
 
 namespace Guillotine.Trie
 
-open GuillotineSpec
+open GuillotineSpec Evm
 
 /-- Encoded nodes shorter than 32 bytes are embedded directly in their parent. -/
 private def reference (node : ByteArray) : ByteArray :=
@@ -33,7 +34,7 @@ abbrev Entries := Array (Nat × ByteArray)
 -- contains distinct Keccak keys. The caller hashes the root unconditionally.
 private partial def node (entries : Entries) (lo hi depth : Nat) : ByteArray := Id.run do
   let (key, value) := entries[lo]!
-  if hi == lo + 1 then
+  if hi == lo + 1 || depth >= 64 then
     return list #[compactPath key depth 64 true, Rlp.encodeBytes value]
   let last := entries[hi - 1]!.1
   let mut stop := depth
@@ -53,19 +54,34 @@ private partial def node (entries : Entries) (lo hi depth : Nat) : ByteArray := 
 
 def emptyRoot := Keccak.hash (Rlp.encodeNat 0)
 
-def root (entries : Entries) : ByteArray :=
+private def fromMap (values : Std.HashMap Nat ByteArray) : ByteArray :=
+  let entries := values.toArray
   if entries.isEmpty then emptyRoot
   else node (entries.qsort (fun a b => a.1 < b.1)) 0 entries.size 0 |> Keccak.hash
 
+/-- Paths are 256-bit words. Resolve repeated writes in input order before sorting,
+    including aliases of the same low 64 nibbles. Fixture input is range checked. -/
+def root (entries : Entries) : ByteArray :=
+  fromMap <| entries.foldl (init := ({} : Std.HashMap Nat ByteArray)) fun values (key, value) =>
+    values.insert (key % Word256.size) value
+
+/-- A zero write removes the slot, even if the same slot was written earlier. -/
 def storageRoot (slots : Array (Nat × Nat)) : ByteArray :=
-  root <| slots.foldl (init := #[]) fun pairs (slot, value) =>
-    if value == 0 then pairs
-    else pairs.push (Keccak.hashWord (Bytes.ofNatBE slot 32), Rlp.encodeNat value)
+  fromMap <| slots.foldl (init := ({} : Std.HashMap Nat ByteArray)) fun values (slot, value) =>
+    let key := Keccak.hashWord (Bytes.ofNatBE slot 32)
+    if value == 0 then values.erase key else values.insert key (Rlp.encodeNat value)
 
 def accountEntry (address nonce balance : Nat) (code storageHash : ByteArray) : Nat × ByteArray :=
   (Keccak.hashWord (Bytes.ofNatBE address 20), list #[
     Rlp.encodeNat nonce, Rlp.encodeNat balance, Rlp.encodeBytes storageHash,
     Rlp.encodeBytes (Keccak.hash code)])
+
+def stateRoot (st : State) : Bytes := Id.run do
+  let mut groups : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  for ((addr, key), value) in st.storage do
+    groups := groups.insert addr ((groups.getD addr #[]).push (key, value))
+  return root <| st.accounts.toArray.map fun (addr, account) =>
+    accountEntry addr account.nonce account.balance account.code (storageRoot (groups.getD addr #[]))
 
 def encodeLog (address : Nat) (topics : List Nat) (data : ByteArray) : ByteArray :=
   list #[Rlp.encodeBytes (Bytes.ofNatBE address 20),

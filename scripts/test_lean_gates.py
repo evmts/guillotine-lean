@@ -12,37 +12,28 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-AXIOM_AUDIT_SNIPPET = """import Lean
-
-open Lean Elab Command in
-elab "#assert_standard_axioms " id:ident : command => do
-  let allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
-  let axioms ← liftCoreM <| Lean.collectAxioms id.getId
-  let bad := axioms.filter fun ax => !allowed.contains ax
-  if !bad.isEmpty then
-    throwError "non-standard axioms for {id.getId}: {bad.toList}"
+AUDITOR = "import GuillotineLint.AxiomCheck\n"
+CHECK_CURRENT = """
+run_cmd do
+  let env ← Lean.getEnv
+  discard <| GuillotineLint.audit [env.mainModule] [] 1 0
 """
 
-LINTER_FLAGS = [
-    "-DwarningAsError=true",
-    "-Dlinter.unusedVariables=true",
-    "-Dlinter.unusedSimpArgs=true",
-    "-Dlinter.deprecated=true",
-    "-Dlinter.unnecessarySimpa=true",
-    "-Dlinter.unnecessaryRwa=true",
-    "-Dlinter.unusedRCasesPattern=true",
-    "-Dlinter.tactic.unusedName=true",
-    "-Dlinter.extra.unreachableTactic=true",
-    "-Dlinter.extra.dupNamespace=true",
-    "-Dlinter.extra.unusedDecidableInType=true",
-    "-Dlinter.loopingSimpArgs=true",
-]
+
+def lake_flags():
+    lakefile = (REPO_ROOT / "lakefile.lean").read_text()
+    options = lakefile.split("leanOptions := #[", 1)[1].split("]", 1)[0]
+    pairs = re.findall(r"⟨`([\w.]+),\s*(true|false)⟩", options)
+    if not pairs or len(pairs) != options.count("⟨") or ("warningAsError", "true") not in pairs:
+        raise ValueError("cannot extract the package's Lean options")
+    return [f"-D{key}={value}" for key, value in pairs]
 
 
 class TestLeanGatesCanFail(unittest.TestCase):
@@ -77,7 +68,7 @@ class TestLeanGatesCanFail(unittest.TestCase):
             tmp = tf.name
         try:
             return subprocess.run(
-                [self.lean_bin, *LINTER_FLAGS, tmp],
+                [self.lean_bin, *lake_flags(), tmp],
                 cwd=REPO_ROOT,
                 env=self.lean_env,
                 capture_output=True,
@@ -88,46 +79,44 @@ class TestLeanGatesCanFail(unittest.TestCase):
 
     def test_01_rejects_direct_sorry(self) -> None:
         res = self.run_lean(
-            AXIOM_AUDIT_SNIPPET
+            AUDITOR
             + """
 theorem bad_sorry : 1 = 2 := by sorry
-#assert_standard_axioms bad_sorry
-"""
+""" + CHECK_CURRENT
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("sorryAx", res.stdout + res.stderr)
 
     def test_02_rejects_transitive_sorry_helper(self) -> None:
         res = self.run_lean(
-            AXIOM_AUDIT_SNIPPET
+            AUDITOR
             + """
 private theorem helper_hole : 1 = 2 := by sorry
 theorem main_using_hole : 1 = 2 := helper_hole
-#assert_standard_axioms main_using_hole
-"""
+""" + CHECK_CURRENT
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("sorryAx", res.stdout + res.stderr)
+        self.assertIn("main_using_hole: non-standard axioms", res.stdout + res.stderr)
+        self.assertIn("helper_hole: non-standard axioms", res.stdout + res.stderr)
 
     def test_03_rejects_custom_axiom(self) -> None:
         res = self.run_lean(
-            AXIOM_AUDIT_SNIPPET
+            AUDITOR
             + """
 axiom bad_ax : 1 = 2
 theorem uses_bad_ax : 1 = 2 := bad_ax
-#assert_standard_axioms uses_bad_ax
-"""
+""" + CHECK_CURRENT
         )
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("bad_ax", res.stdout + res.stderr)
+        self.assertIn("forbidden custom axiom declaration", res.stdout + res.stderr)
 
     def test_04_rejects_native_decide(self) -> None:
         res = self.run_lean(
-            AXIOM_AUDIT_SNIPPET
+            AUDITOR
             + """
 theorem bad_native : 2 + 2 = 4 := by native_decide
-#assert_standard_axioms bad_native
-"""
+""" + CHECK_CURRENT
         )
         self.assertNotEqual(res.returncode, 0)
         out = res.stdout + res.stderr
@@ -141,11 +130,10 @@ theorem bad_native : 2 + 2 = 4 := by native_decide
         res = self.run_lean(
             """import Std.Tactic.BVDecide
 """
-            + AXIOM_AUDIT_SNIPPET
+            + AUDITOR
             + """
 theorem bad_bv (x y : BitVec 8) : x + y = (x ^^^ y) + ((x &&& y) <<< 1) := by bv_decide
-#assert_standard_axioms bad_bv
-"""
+""" + CHECK_CURRENT
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("non-standard axioms", res.stdout + res.stderr)
@@ -193,18 +181,61 @@ theorem bad_unused_var (x unusedArg : Nat) : x = x := rfl
 
     def test_10_accepts_clean_near_miss_proof(self) -> None:
         res = self.run_lean(
-            AXIOM_AUDIT_SNIPPET
+            AUDITOR
             + """
 /-- Clean kernel proof mentioning sorry, bv_decide, and native_decide only in docs. -/
 theorem clean_near_miss (x : BitVec 8) : (x &&& x) = x := by
   ext i hi
   simp
 
-#assert_standard_axioms clean_near_miss
-"""
+""" + CHECK_CURRENT
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual((res.stdout + res.stderr).strip(), "")
+
+    def test_inventory(self):
+        files = [REPO_ROOT / "Guillotine.lean"]
+        for folder in ("Guillotine", "GuillotineSpec"):
+            files.extend((REPO_ROOT / folder).rglob("*.lean"))
+        expected = {".".join(p.relative_to(REPO_ROOT).with_suffix("").parts) for p in files}
+        manifest = (REPO_ROOT / "GuillotineLint/Modules.lean").read_text()
+        self.assertEqual(set(re.findall(r"^import (\S+)", manifest, re.M)), expected)
+        checker = (REPO_ROOT / "GuillotineLint/AxiomCheck.lean").read_text()
+        required = checker.split("def requiredModules", 1)[1].split("]", 1)[0]
+        self.assertEqual(set(re.findall(r"`([\w.]+)", required)), expected)
+
+    def test_omitted_production_module(self):
+        manifest = (REPO_ROOT / "GuillotineLint/Modules.lean").read_text()
+        incomplete = manifest.replace("import Guillotine.Trace\n", "")
+        res = self.run_lean(AUDITOR + incomplete + "\n#guillotine_lean_axiom_audit\n")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("required module `Guillotine.Trace` is not loaded", res.stdout + res.stderr)
+
+    def test_imported_declaration_by_module_not_namespace(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT) as folder:
+            root = pathlib.Path(folder)
+            (root / "Probe.lean").write_text(
+                "namespace Unrelated\naxiom forbidden : True\ndef control := 7\nend Unrelated\n"
+            )
+            (root / "Check.lean").write_text(AUDITOR + "import Probe\n#audit_executable Probe\n")
+            env = self.lean_env.copy()
+            paths = [str(REPO_ROOT / p) for p in env["LEAN_PATH"].split(os.pathsep) if p]
+            env["LEAN_PATH"] = os.pathsep.join([folder, *paths])
+            lean = [self.lean_bin, *lake_flags()]
+            subprocess.run([*lean, "-o", "Probe.olean", "Probe.lean"], cwd=root, env=env, check=True)
+            res = subprocess.run([*lean, "Check.lean"], cwd=root, env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Unrelated.forbidden: forbidden custom axiom declaration", res.stdout + res.stderr)
+
+    def test_missing_flagship(self):
+        res = self.run_lean(AUDITOR + """
+def flagship : Nat := 0
+run_cmd do
+  let env ← Lean.getEnv
+  discard <| GuillotineLint.audit [env.mainModule] [`flagship] 0 0
+""")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("flagship theorem `flagship` is missing", res.stdout + res.stderr)
 
 
 if __name__ == "__main__":

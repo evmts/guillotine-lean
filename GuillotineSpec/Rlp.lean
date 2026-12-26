@@ -54,14 +54,19 @@ mutual
   def encode : Item → Bytes
     | .str b => encodeBytes b
     | .list items =>
-      let payload := encodeItems items
+      let payload := encodeItemsAux items ByteArray.empty
       encodeLength payload.size 0xc0 ++ payload
 
-  /-- Concatenated encodings of a list of items. -/
-  def encodeItems : List Item → Bytes
-    | [] => ByteArray.empty
-    | x :: xs => encode x ++ encodeItems xs
+  /-- Append each item once. Non-exact growth keeps spare capacity for the next item. -/
+  private def encodeItemsAux : List Item → Bytes → Bytes
+    | [], acc => acc
+    | x :: xs, acc =>
+      let b := encode x
+      encodeItemsAux xs (b.copySlice 0 acc acc.size b.size false)
 end
+
+/-- Concatenated encodings of a list of items. -/
+def encodeItems (items : List Item) : Bytes := encodeItemsAux items ByteArray.empty
 
 /-- Encode a natural number as its minimal big-endian byte string (`0` is the empty string). -/
 def encodeNat (n : Nat) : Bytes := encodeBytes (Bytes.ofNatMinimal n)

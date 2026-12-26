@@ -14,6 +14,9 @@ def run : IO Unit := do
   -- One even-length leaf path, 64 zero nibbles. Its value is the byte 0x01.
   let leaf := ByteArray.mk #[0xe3, 0xa1, 0x20] ++ zeroKey ++ ByteArray.mk #[1]
   expect "leaf" (Trie.root #[(0, ByteArray.mk #[1])] == Keccak.hash leaf)
+  for key in [0, Word256.size] do
+    expect "last write to a 64-nibble path wins"
+      (Trie.root #[(key, ByteArray.mk #[2]), (0, ByteArray.mk #[1])] == Keccak.hash leaf)
   -- Keys differing only at the last nibble share a 63-nibble extension.
   -- The two 3-byte child nodes are inlined as RLP lists in the short branch.
   let path := ByteArray.mk #[0xa0, 0x10] ++ Bytes.zeros 31
@@ -22,5 +25,7 @@ def run : IO Unit := do
   expect "extension with inline siblings"
     (Trie.root #[(1, ByteArray.mk #[2]), (0, ByteArray.mk #[1])] == Keccak.hash ext)
   expect "zero storage omitted" (Trie.storageRoot #[(99, 0)] == Trie.emptyRoot)
+  expect "repeated slot" (Trie.storageRoot #[(99, 1), (99, 2)] == Trie.storageRoot #[(99, 2)])
+  expect "deleted slot" (Trie.storageRoot #[(99, 1), (99, 0)] == Trie.emptyRoot)
 
 end Guillotine.TrieTests

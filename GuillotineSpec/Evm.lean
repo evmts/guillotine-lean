@@ -354,9 +354,11 @@ private def runLoop (ctx : Ctx) (base : UInt64) : Nat → Nat → Frame → Stat
     | .halt o s => (o,s)
     | .call child cp parent off len s =>
       let (o,s) := runLoop ctx base iterations remaining (primeFrame ctx child) s
+      if o.status == .outOfFuel then (o,s.rollbackNested cp) else
       runLoop ctx base iterations remaining (resume parent o off len) (if o.status == .success then s else s.rollbackNested cp)
     | .create child cp parent addr s =>
       let (o,s) := runLoop ctx base iterations remaining (primeFrame ctx child) s
+      if o.status == .outOfFuel then (o,s.rollbackNested cp) else
       let (o,s) := depositCode ctx.fork addr o s
       runLoop ctx base iterations remaining (resumeCreate parent addr o) (if o.status == .success then s else s.rollbackNested cp)
 termination_by structural iterations _ _ _ => iterations
@@ -370,15 +372,28 @@ inductive Event where
   | compileStart | compileEnd (blocks : Nat) | jumpdestProof
   | precompile (addr : Nat)
 
+private def observedStep (ctx : Ctx) (fr : Frame) (st : State) : Step × Option Nat :=
+  let op := Bytes.getZ fr.code fr.pc
+  let kind : Option CallKind := match op with
+    | 0xf1 => some .call
+    | 0xf2 => some .callcode
+    | 0xf4 => some .delegatecall
+    | 0xfa => some .staticcall
+    | _ => none
+  match kind with
+  | some k => if Bytecode.isDefined ctx.fork op then stepCallWith Prod.mk ctx fr st k
+              else (step ctx fr st, none)
+  | none => (step ctx fr st, none)
+
 private def observeStep [Monad m] (emit : Event → m Unit) (ctx : Ctx) (fr : Frame) (st : State)
-    (result : Step) : m Unit := do
+    (result : Step) (charge : Option Nat := none) : m Unit := do
   if fr.pc >= fr.code.size then return ()
   let op := Bytes.getZ fr.code fr.pc
   let cost := match result with
     | .next next _ => fr.gas-next.gas
     | .halt o _ => if o.status == .failure then Bytecode.staticGas ctx.fork op else fr.gas-o.gasLeft
     | .call _ _ parent _ _ _ | .create _ _ parent _ _ => fr.gas-parent.gas
-  emit (.step fr st op cost)
+  emit (.step fr st op (charge.getD cost))
   if (op == 0x56 || op == 0x57) && fr.sp >= (if op == 0x56 then 1 else 2)
       && (op == 0x56 || fr.arg 1 != 0) && fr.gas >= (if op == 0x56 then 8 else 10) then
     -- Replays the pure bookkeeping of the taken jump to time and count it.
@@ -403,6 +418,30 @@ private def fusedSteps (ctx : Ctx) : Nat → Frame → State → Array (Frame ×
     | .next next s => fusedSteps ctx k next s (acc.push (fr, st, .next next s))
     | _ => none
 
+/-- Hot.jump! tests the tag *before* arrival. A first proof or a promotion
+    affects the next jump only. Keep the logical JUMPDEST event in this dispatch. -/
+private def replayDispatch [Monad m] (emit : Event → m Unit) (ctx : Ctx) (tier : Nat)
+    (fusion : String) (prior : Array (Frame × State × Step)) (fr : Frame) (st : State)
+    (result : Step) (charge : Option Nat) : m Step := do
+  let op := Bytes.getZ fr.code fr.pc
+  let taken := op == 0x56 || (op == 0x57 && fr.sp >= 2 && fr.arg 1 != 0)
+  let dest := match result with
+    | .next next s =>
+      if taken && ctx.tier != .reference && fr.gas >>> 62 == 0 && fr.pc >>> 31 == 0 &&
+          next.gas != 0 && Bytes.getZ fr.tags next.pc &&& 0xc0 == 0xc0 then
+        some (next,s)
+      else none
+    | _ => none
+  if fr.pc < fr.code.size then
+    emit (.dispatch tier fusion (prior.size + 1 + (if dest.isSome then 1 else 0)))
+  for (f,s,r) in prior do observeStep emit ctx f s r
+  observeStep emit ctx fr st result charge
+  if let some (next,s) := dest then
+    let after := step ctx next s
+    observeStep emit ctx next s after
+    return after
+  return result
+
 def observedLoop [Monad m] (emit : Event → m Unit) (ctx : Ctx) :
     Nat → Frame → State → m (Outcome × State)
   | 0, _, st => pure (emptyOutcome .outOfFuel 0, st)
@@ -416,27 +455,28 @@ def observedLoop [Monad m] (emit : Event → m Unit) (ctx : Ctx) :
     let tier := if fr.hot || fr.analyzed then 1 else 0
     let op := fr.code.get! fr.pc
     let tag := fr.tags.get! fr.pc
-    if tag != 0 && op != 0x5b && ctx.tier != .tier0 && ctx.tier != .reference then
+    if tag != 0 && op != 0x5b && ctx.tier != .tier0 && ctx.tier != .reference &&
+        fr.gas >>> 62 == 0 && fr.pc >>> 31 == 0 then
       -- The batched loop leaves a fusion to the single-opcode handlers when a
       -- load or store would expand memory, so such runs count as plain dispatches.
       let steady (steps : Array (Frame × State × Step)) := steps.all fun (f, _, r) =>
         match r with | .next next _ => next.memory.size == f.memory.size | _ => false
       if let some steps := (fusedSteps ctx (fusionOps tag) fr st #[]).filter steady then
-        emit (.dispatch tier (fusionName tag) (fusionOps tag))
-        for (f, s, r) in steps do observeStep emit ctx f s r
-        if let some (_, _, .next next s) := steps.back? then
-          return ← observedLoop emit ctx fuel next s
-    let result := step ctx fr st
-    if fr.pc < fr.code.size then emit (.dispatch tier "" 1)
-    observeStep emit ctx fr st result
+        if let some (last, s, r) := steps.back? then
+          let result ← replayDispatch emit ctx tier (fusionName tag) steps.pop last s r none
+          if let .next next s := result then return ← observedLoop emit ctx fuel next s
+    let (result, charge) := observedStep ctx fr st
+    let result ← replayDispatch emit ctx tier "" #[] fr st result charge
     match result with
     | .next next s => observedLoop emit ctx fuel next s
     | .halt o s => return (o,s)
     | .call child cp parent off len s =>
       let (o,s) ← observedLoop emit ctx fuel (primeFrame ctx child) s
+      if o.status == .outOfFuel then return (o,s.rollbackNested cp)
       observedLoop emit ctx fuel (resume parent o off len) (if o.status == .success then s else s.rollbackNested cp)
     | .create child cp parent addr s =>
       let (o,s) ← observedLoop emit ctx fuel (primeFrame ctx child) s
+      if o.status == .outOfFuel then return (o,s.rollbackNested cp)
       let (o,s) := depositCode ctx.fork addr o s
       observedLoop emit ctx fuel (resumeCreate parent addr o) (if o.status == .success then s else s.rollbackNested cp)
 

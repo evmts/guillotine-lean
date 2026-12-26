@@ -21,6 +21,11 @@ private def numeric (j : Json) : Parse Nat := do
 
 private def number (j : Json) (k : String) := field j k >>= numeric
 
+private def address (j : Json) : Parse Nat := do
+  let n ← numeric j
+  if n >= addressMask then throw "address exceeds 160 bits"
+  return n
+
 private def numOr (j : Json) (k : String) (d := 0) : Parse Nat :=
   match opt j k with
   | none => pure d
@@ -47,13 +52,15 @@ private def parsePre (json : Json) : Parse State := do
   let mut accounts := []
   let mut slots := []
   for (addr, j) in (← json.getObj?).toList do
-    let a ← numeric (.str addr)
+    let a ← address (.str addr)
     let account : Account := {
       balance := ← number j "balance", nonce := ← number j "nonce",
       code := ← field j "code" >>= bytes }
     accounts := (a, account) :: accounts
     for (slot, value) in (← (← field j "storage").getObj?).toList do
-      slots := ((a, ← numeric (.str slot)), ← numeric value) :: slots
+      let key ← numeric (.str slot)
+      if key >= Word256.size then throw "storage key exceeds 256 bits"
+      slots := ((a, key), ← numeric value) :: slots
   return State.ofLists accounts slots
 
 private def context (fork : Fork) (tier : Tier) (name : String) (env config : Json) : Parse (Ctx × Nat) := do
@@ -68,7 +75,7 @@ private def context (fork : Fork) (tier : Tier) (name : String) (env config : Js
     | some _ => (Gas.fakeExponential 1 excess fraction).getD Word256.maxU
   let baseFee ← if fork.atLeast .london then numOr env "currentBaseFee" else pure 0
   return ({
-    tier, fork, origin := 0, gasPrice := 0, coinbase := ← number env "currentCoinbase",
+    tier, fork, origin := 0, gasPrice := 0, coinbase := ← field env "currentCoinbase" >>= address,
     timestamp := ← number env "currentTimestamp", number := ← number env "currentNumber",
     difficulty := ← numOr env "currentDifficulty", prevRandao := ← numOr env "currentRandom",
     gasLimit := ← number env "currentGasLimit", chainId := ← numOr config "chainid" 1,
@@ -98,7 +105,7 @@ private def parseTx (tx post : Json) : Parse Transaction.Tx := do
   let priorityFee ← if kind ≥ 2 then number tx "maxPriorityFeePerGas" else pure gasPrice
   let accessList ← if accessEntry == .null then pure #[] else accessEntry.getArr? >>= (·.mapM access)
   return {
-    kind, sender := ← number tx "sender", to := to?, chainId := ← (opt tx "chainId").mapM numeric,
+    kind, sender := ← field tx "sender" >>= address, to := to?, chainId := ← (opt tx "chainId").mapM numeric,
     nonce := ← number tx "nonce", value := ← atIndex tx "value" (← number idx "value") >>= numeric,
     gasLimit := ← atIndex tx "gasLimit" (← number idx "gas") >>= numeric, data := ← atIndex tx "data" i >>= bytes,
     maxFee := gasPrice, priorityFee,
@@ -106,13 +113,6 @@ private def parseTx (tx post : Json) : Parse Transaction.Tx := do
     accessList,
     authorizations := ← (← arrayOr tx "authorizationList").mapM authorization,
     signedBytes := ← field post "txbytes" >>= bytes }
-
-private def stateRoot (st : State) : Bytes := Id.run do
-  let mut groups : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  for ((addr, key), value) in st.storage do
-    groups := groups.insert addr ((groups.getD addr #[]).push (key, value))
-  return Trie.root <| st.accounts.toArray.map fun (addr, account) =>
-    Trie.accountEntry addr account.nonce account.balance account.code (Trie.storageRoot (groups.getD addr #[]))
 
 private def stateDifference (actual : State) (expectedJson : Json) : Parse String := do
   let expected ← parsePre expectedJson
@@ -149,7 +149,7 @@ private def checkPost (invoke : Transaction.Invoke) (maxBlobs : Nat) (ctx : Ctx)
       if let some status := opt receipt "status" then
         let success ← status.getBool?
         if r.success != success then throw s!"receipt success {r.success}, expected {success}"
-  let hash := stateRoot state
+  let hash := Trie.stateRoot state
   let expectedHash ← field post "hash" >>= bytes
   if hash != expectedHash then
     let detail ← match opt post "state" with
@@ -176,28 +176,37 @@ private def forkOf? (name : String) : Option Fork := match name with
   | _ => Fork.all.find? fun f => (f.name.replace "_" "").toLower == name.toLower
 
 def file (invoke : Transaction.Invoke) (path : System.FilePath) (tier : Tier) (stats : Stats) : IO Stats := do
+  let errors := stats.errors + 1
   let mut stats := stats
   let doc ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   for (name, fixture) in (← IO.ofExcept doc.getObj?).toList do
-    let post ← IO.ofExcept (field fixture "post" >>= Json.getObj?)
+    let .ok post := field fixture "post" >>= Json.getObj? | do
+      IO.eprintln s!"ERROR {path} {name} missing or invalid post"
+      stats := {stats with errors}
+      continue
     let mut prepared : Option (State × Json × Json) := none
     for (forkName, cases) in post.toList do
-      let posts ← IO.ofExcept cases.getArr?
-      if forkName == "Amsterdam" then
-        stats := {stats with outside := stats.outside + posts.size}
-        continue
-      let some f := forkOf? forkName | throw (IO.userError s!"unknown fork {forkName}")
-      if prepared.isNone then
-        prepared := some (← IO.ofExcept (field fixture "pre" >>= parsePre),
-          ← IO.ofExcept (field fixture "env"), ← IO.ofExcept (field fixture "transaction"))
-      let some (pre, env, tx) := prepared | throw (IO.userError "missing fixture context")
-      let (ctx, maxBlobs) ← IO.ofExcept (context f tier forkName env ((opt fixture "config").getD .null))
-      for i in [:posts.size] do
-        match checkPost invoke maxBlobs ctx pre tx posts[i]! with
-        | .ok _ => stats := {stats with passed := stats.passed + 1}
-        | .error e =>
-          if stats.failed < 20 then IO.eprintln s!"FAIL {path} {name} {forkName}[{i}] {e}"
-          stats := {stats with failed := stats.failed + 1}
+      -- A malformed fork must not unwind earlier results back to the worker.
+      try
+        let posts ← IO.ofExcept cases.getArr?
+        if forkName == "Amsterdam" then
+          stats := {stats with outside := stats.outside + posts.size}
+        else
+          let some f := forkOf? forkName | throw (IO.userError s!"unknown fork {forkName}")
+          if prepared.isNone then
+            prepared := some (← IO.ofExcept (field fixture "pre" >>= parsePre),
+              ← IO.ofExcept (field fixture "env"), ← IO.ofExcept (field fixture "transaction"))
+          let some (pre, env, tx) := prepared | throw (IO.userError "missing fixture context")
+          let (ctx, maxBlobs) ← IO.ofExcept (context f tier forkName env ((opt fixture "config").getD .null))
+          for i in [:posts.size] do
+            match checkPost invoke maxBlobs ctx pre tx posts[i]! with
+            | .ok _ => stats := {stats with passed := stats.passed + 1}
+            | .error e =>
+              if stats.failed < 20 then IO.eprintln s!"FAIL {path} {name} {forkName}[{i}] {e}"
+              stats := {stats with failed := stats.failed + 1}
+      catch e =>
+        IO.eprintln s!"ERROR {path} {name} {forkName} {e}"
+        stats := {stats with errors}
   return stats
 
 end Guillotine.Fixture

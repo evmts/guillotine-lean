@@ -5,3 +5,6 @@
   axiom and vacuity invariants across `Guillotine` and `GuillotineSpec`.
 -/
 import GuillotineLint.AxiomCheck
+import GuillotineLint.Modules
+
+#guillotine_lean_axiom_audit

@@ -31,14 +31,19 @@ The benchmark CLI matched the Zig reference on success, gas used and output byte
 ```sh
 NEED_BENCH=1 ./scripts/cf_run.sh
 NEED_BENCH=1 ./scripts/cf_run.sh 'lake exe guillotine-lean-bench --workload /tmp/workloads/factorial.json --mode cold --trace -'
+NEED_BENCH=1 ./scripts/cf_run.sh 'lake exe guillotine-lean-bench --workload /tmp/workloads/factorial.json --trace-eip3155 -'
 NEED_BENCH=1 ./scripts/cf_run.sh 'lake exe guillotine-lean-bench --workload /tmp/workloads/factorial.json --mode warm --trace-profile -'
 ```
 
-`--trace` emits one pre-execution NDJSON record per logical opcode across call frames, followed by a transaction summary. `--trace-profile` times the ordinary interpreter and collects opcode, trigram, dispatch and fusion counts in a separate replay. Both flags also accept a container file path.
+Choose one trace flag and give it a container file path or `-` for stdout. Both step formats emit one pre-execution NDJSON record per logical opcode across call frames, followed by a summary. CALL-family `gasCost` includes the forwarded gas before the caller gets unused gas back, including when the target resolves immediately.
+
+- `--trace` preserves the fleet format with numeric gas fields, `step`, `tier`, and a summary containing `gas_used`, `output_hex`, and `success`.
+- `--trace-eip3155` uses hexadecimal gas quantities, includes `returnData`, and ends with `stateRoot`, `gasUsed`, `output`, `pass`, and `fork`. The root reflects the benchmark message's finalized state on success and the original allocation on failure. Benchmark workloads omit signed transaction authentication, nonce advancement and fee transfers.
+- `--trace-profile` times the ordinary interpreter and collects opcode, trigram, dispatch and fusion counts in a separate replay. A taken jump can consume an already compiled JUMPDEST in one dispatch. Both logical opcodes still appear in the counts.
 
 ## Proofs
 
-All **73 public theorems** (105 user-written theorems total; 236 kernel theorem declarations and 754 definitions across `Guillotine` and `GuillotineSpec`) are checked directly by the Lean 4.35.0 kernel under [`warningAsError := true` and 11 active linters](lakefile.lean#L7-L20), with zero `sorry`, zero custom axioms, zero `native_decide`/`bv_decide`, and zero `unsafe`/`implemented_by` escape hatches.
+The Lean 4.35.0 kernel checks the proofs under [`warningAsError := true` and 11 active linters](lakefile.lean#L7-L20). The proof gate reports the current theorem and definition counts from the same audit that enforces the axiom allowlist.
 
 ### Verified properties
 
@@ -144,7 +149,7 @@ Proof standards follow the Trail of Bits [`writing-lean-proofs`](.agents/skills/
 
 1. **Compiler & linter gate ([`lakefile.lean`](lakefile.lean#L7-L20))**: `warningAsError := true` plus 11 Lean 4.35 core and extra linters (`unusedVariables`, `unusedSimpArgs`, `deprecated`, `unnecessarySimpa`, `unnecessaryRwa`, `unusedRCasesPattern`, `tactic.unusedName`, `extra.unreachableTactic`, `extra.dupNamespace`, `extra.unusedDecidableInType`, `loopingSimpArgs`).
 2. **Comment-aware static hygiene ([`scripts/check_lean_hygiene.py`](scripts/check_lean_hygiene.py))**: rejects `sorry`, `admit`, `axiom`, `native_decide`, `bv_decide`, `@[implemented_by]`, `unsafe`, `unsafeCast`, `lcProof`, unscoped `set_option`, undocumented heartbeat/recursion bumps, and stray `#eval`/`#check`/`#print` commands (tested by [`scripts/test_check_lean_hygiene.py`](scripts/test_check_lean_hygiene.py)).
-3. **Kernel axiom & vacuity audit ([`GuillotineLint/AxiomCheck.lean`](GuillotineLint/AxiomCheck.lean))**: runs `Lean.collectAxioms` over every declaration in `Guillotine` and `GuillotineSpec`, verifying only `[propext, Classical.choice, Quot.sound]` plus explicit required-module, 35 flagship-theorem, and minimum-declaration-count vacuity anchors.
-4. **Prove-it-can-fail gate tests ([`scripts/test_lean_gates.py`](scripts/test_lean_gates.py))**: 10 negative/near-miss Lean 4.35 tests confirming that direct `sorry`, transitive `sorry`, custom `axiom`, `native_decide`, `bv_decide`, deprecated lemmas, unused `simp` args, unreachable tactics, and unused variables all fail the gates while clean kernel proofs pass.
+3. The [kernel audit](GuillotineLint/AxiomCheck.lean) selects declarations by defining module from the [audit imports](GuillotineLint/Modules.lean), including private and generated declarations. It checks `Lean.collectAxioms` against `[propext, Classical.choice, Quot.sound]`, verifies 35 flagship theorems and enforces minimum declaration counts. The precompile test executable is in the manifest. The other three executable roots are checked separately to avoid conflicting `main` declarations.
+4. The [gate tests](scripts/test_lean_gates.py) compare the manifest with the source inventory, exercise the production checker with omitted imports, missing theorems and forbidden dependencies, and run clean and failing examples with the package's linter flags.
 
 The theorems do not yet cover the fused handler execution bodies in [`Guillotine/Hot.lean`](Guillotine/Hot.lean), `Bytes.zeros` table allocation, or the full multi-opcode interpreter loop. The 66,652 EEST state tests in four modes and differential unit tests check those.

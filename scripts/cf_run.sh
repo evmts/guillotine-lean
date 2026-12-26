@@ -37,11 +37,10 @@ exec "$CFBOX" run --cpu 4 --r2 ${ARTIFACT_ARGS[@]+"${ARTIFACT_ARGS[@]}"} \
   --env "CMD=$CMD" \
   "$REPO_ROOT" -- bash -euo pipefail -c '
 export DEBIAN_FRONTEND=noninteractive
-if ! command -v zstd >/dev/null 2>&1 || ! command -v clang >/dev/null 2>&1 || ! dpkg -s libgmp-dev libssl-dev >/dev/null 2>&1; then
-  apt-get update -qq && apt-get install -y -qq zstd clang lld libgmp-dev libssl-dev python3 > /dev/null
-fi
-mkdir -p /opt /tmp/bins /tmp/workloads /tmp/eest
 cd /work
+source ./scripts/prerequisites.sh
+ensure_runtime
+mkdir -p /opt /tmp/bins /tmp/workloads /tmp/eest
 cached() {
   local code
   code=$(curl --retry 2 -sS -o /dev/null -w "%{http_code}" -r 0-0 "$1") || exit 1
@@ -104,6 +103,8 @@ else
   if [[ "$NEED_BENCH" == "1" ]]; then targets+=(guillotine-lean-bench); fi
   lake build "${targets[@]}"
   ./scripts/check_proofs.sh
+  python3 -B -m unittest -v scripts/test_tools.py scripts/test_eest.py
+  bash scripts/test_prerequisites.sh
   .lake/build/bin/guillotine-lean-test
   .lake/build/bin/precompile-tests
   if [[ "$NEED_EEST" == "1" ]]; then

@@ -15,6 +15,89 @@ def account(address, code):
     return {"address": hex(address), "nonce": 0, "balance": "0x0", "code": code, "storage": []}
 
 
+def trace_formats(args, output, passed, gas_used):
+    def read(flag):
+        rows = [json.loads(line) for line in subprocess.check_output(
+            [*args, flag, "-"], text=True).splitlines()]
+        return rows[:-1], rows[-1]
+
+    fleet, summary = read("--trace")
+    eip, final = read("--trace-eip3155")
+    assert summary["success"] is passed and summary["output_hex"] == output
+    assert summary["gas_used"] == gas_used and summary["steps"] == len(fleet) == len(eip)
+    root = final.pop("stateRoot")
+    assert root.startswith("0x") and len(bytes.fromhex(root[2:])) == 32
+    assert final == {"gasUsed": hex(gas_used), "output": output, "pass": passed, "fork": "OSAKA"}
+    for old, new in zip(fleet, eip):
+        assert type(old["gas"]) is type(old["gasCost"]) is int
+        assert new["gas"] == hex(old["gas"]) and new["gasCost"] == hex(old["gasCost"])
+        assert "step" not in new and "tier" not in new and new["returnData"].startswith("0x")
+        for k in ("pc", "op", "opName", "stack", "memSize", "depth", "refund"):
+            assert old[k] == new[k]
+    return eip
+
+
+def admission_and_calls(fixture, path, args):
+    fixture["accounts"] = [account(0x20, "0x00")]
+    fixture["tx"]["input"] = "0x01"
+    for fork in ("CANCUN", "PRAGUE", "OSAKA"):
+        fixture["hardfork"] = fork
+        floor = 21016 if fork == "CANCUN" else 21040
+        for limit in (21015, 21016, 21039, 21040):
+            fixture["tx"]["gas_limit"] = limit
+            path.write_text(json.dumps(fixture))
+            for mode in ("warm", "cold"):
+                for flags in (["--trace", "-"], ["--trace-eip3155", "-"], ["--trace-profile", "-"],
+                              ["--warmup", "0", "--min-samples", "1", "--max-samples", "1"]):
+                    lines = subprocess.check_output([*args, "--mode", mode, *flags], text=True).splitlines()
+                    r = json.loads(lines[-1])
+                    if flags[0] == "--trace-eip3155":
+                        assert r["pass"] == (limit >= floor) and r["gasUsed"] == hex(min(limit, floor)), r
+                        assert len(lines) == 1 + int(limit >= floor)
+                        continue
+                    assert r["success"] == (limit >= floor) and r["gas_used"] == min(limit, floor), r
+                    if flags[0] == "--trace":
+                        assert r["steps"] == int(limit >= floor)
+
+    fixture["tx"].update(input="0x", gas_limit=1000000)
+    # Four PUSH0s, target, gas request. The identity precompile starts warm.
+    for target, code, ok, net in [(0x40, "0x", 1, 2600), (0x40, "0x00", 1, 2600),
+                                  (0x40, "0x5f5ff3", 1, 2604), (0x40, "0x5f5ffd", 0, 2604),
+                                  (4, "0x", 1, 115)]:
+        parent = f"0x5f5f5f5f60{target:02x}611000fa00"
+        fixture["accounts"] = [account(0x20, parent), account(target, code)]
+        path.write_text(json.dumps(fixture))
+        rows = trace_formats(args, "0x", True, 21000 + 14 + net)
+        assert rows[6]["gasCost"] == hex((100 if target == 4 else 2600) + 4096)
+        assert rows[-1]["stack"] == [hex(ok)]
+    # CALL with value, insufficient balance, nonempty target. Stipend comes back too.
+    fixture["accounts"] = [account(0x20, "0x5f5f5f5f60016040611000f100"), account(0x40, "0x00")]
+    path.write_text(json.dumps(fixture))
+    rows = trace_formats(args, "0x", True, 21000 + 17 + 2600 + 9000 - 2300)
+    assert rows[7]["gasCost"] == hex(2600 + 9000 + 4096) and rows[-1]["stack"] == ["0x0"]
+    # Nested REVERT returns one byte to the parent even though the call failed.
+    fixture["accounts"] = [account(0x20, "0x5f5f5f5f6040611000fa00"),
+                           account(0x40, "0x602a5f5360015ffd")]
+    path.write_text(json.dumps(fixture))
+    rows = trace_formats(args, "0x", True, 21000 + 14 + 2600 + 16)
+    assert rows[-2]["depth"] == 2 and rows[-1]["returnData"] == "0x2a"
+    fixture["accounts"] = [account(0x20, "0xfe")]
+    path.write_text(json.dumps(fixture))
+    assert trace_formats(args, "0x", False, 1000000)[0]["op"] == 0xfe
+    # Compare each workload with its own prestate (rejected before dispatch).
+    for end, success in [("00", True), ("5f5ffd", False)]:
+        fixture["accounts"] = [account(0x20, "0x60015f55" + end)]
+        roots = []
+        for gas in (20999, 1000000):
+            fixture["tx"]["gas_limit"] = gas
+            path.write_text(json.dumps(fixture))
+            last = subprocess.check_output([*args, "--trace-eip3155", "-"], text=True).splitlines()[-1]
+            result = json.loads(last)
+            assert result["pass"] == (gas >= 21000 and success)
+            roots.append(result["stateRoot"])
+        assert (roots[0] != roots[1]) == success
+
+
 def main():
     fixture = {
         "name": "trace_return", "hardfork": "OSAKA",
@@ -28,6 +111,7 @@ def main():
         path = Path(directory, "workload.json")
         path.write_text(json.dumps(fixture))
         args = [BINARY, "--workload", path]
+        trace_formats(args, "0x" + "00"*31+"05", True, 21024)
         steps = [json.loads(x) for x in subprocess.check_output(
             [*args, "--trace", "-"], text=True).splitlines()]
         summary = steps.pop()
@@ -76,6 +160,7 @@ def main():
             ops = [s["opName"] for s in nested if s["depth"] == depth]
             triples.update(",".join(ops[i:i+3]) for i in range(len(ops)-2))
         assert dict(p["top_trigrams"]) == triples, p
+        admission_and_calls(fixture, path, args)
         # EIP-4399 changed the block word and mnemonic at Paris.
         fixture["accounts"] = [account(0x20, "0x6001440100")]
         fixture["block"].update(difficulty=17, prevrandao=31)

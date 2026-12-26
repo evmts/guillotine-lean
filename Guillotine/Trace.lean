@@ -9,6 +9,8 @@ def engine := "guillotine-lean"
 
 def hexBytes (b : Bytes) := "0x" ++ (if b.isEmpty then "" else Hex.ofBytes b)
 
+def quantity (n : Nat) := "0x" ++ Hex.ofNat n
+
 private def opcodeNames : Array String := Id.run do
   let mut names := Array.replicate 256 "INVALID"
   for (offset, group) in [
@@ -33,16 +35,25 @@ def summary (name : String) (ok : Bool) (used : Nat) (out : Bytes) : List (Strin
   [("engine", toJson engine), ("workload", toJson name), ("success", toJson ok),
    ("gas_used", toJson used), ("output_hex", toJson (hexBytes out))]
 
+private def commonFields (fork : Fork) (fr : Frame) (st : State) (op : Nat) :=
+  [("pc", toJson fr.pc), ("op", toJson op), ("opName", toJson (opName fork op)),
+   ("depth", toJson (fr.depth+1)), ("stack", toJson (fr.stack.toArray.map (fun w => quantity w.toNat))),
+   ("memSize", toJson fr.memory.size), ("refund", toJson st.refund.toNat)]
+
+def writeEipStep (fork : Fork) (stream : IO.FS.Stream) : Event → IO Unit
+  | .step fr st op cost =>
+    stream.putStrLn (Json.mkObj (commonFields fork fr st op ++ [
+      ("gas", toJson (quantity fr.gas)), ("gasCost", toJson (quantity cost)),
+      ("returnData", toJson (hexBytes fr.returnData))])).compress
+  | _ => pure ()
+
 def writeStep (fork : Fork) (stream : IO.FS.Stream) (seq : IO.Ref Nat) : Event → IO Unit
   | .step fr st op cost => do
     let i ← seq.get
     seq.set (i+1)
-    let stack := fr.stack.toArray.map (fun w => "0x" ++ Hex.ofNat w.toNat)
-    stream.putStrLn (Json.mkObj [
-      ("step", toJson i), ("pc", toJson fr.pc), ("op", toJson op), ("opName", toJson (opName fork op)),
-      ("gas", toJson fr.gas), ("gasCost", toJson cost), ("depth", toJson (fr.depth+1)),
-      ("stack", toJson stack), ("memSize", toJson fr.memory.size), ("refund", toJson st.refund.toNat),
-      ("tier", toJson (0 : Nat))]).compress
+    stream.putStrLn (Json.mkObj (commonFields fork fr st op ++ [
+      ("step", toJson i), ("gas", toJson fr.gas), ("gasCost", toJson cost),
+      ("tier", toJson (0 : Nat))])).compress
   | _ => pure ()
 
 structure Counters where

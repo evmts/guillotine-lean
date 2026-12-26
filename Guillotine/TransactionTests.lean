@@ -16,7 +16,20 @@ private def eip155 : Transaction.Tx :=
        "3c71ff63e1590620aa636276a067cbe9d8997f761aecb703304b3800ccf555" ++
        "c9f3dc64214b297fb1966a3b6d83")).get! }
 
+private def accessKeyLists : IO Unit := do
+  for (n, header) in [(0,"c0"), (1,"e1"), (128,"f91080"), (4096,"fa021000")] do
+    let keys := (List.range n).map fun k => Bytes.ofNatBE k 32
+    let items := keys.map Rlp.Item.str
+    let mut expected := ByteArray.emptyWithCapacity (33*n)
+    for k in keys do
+      expected := expected.push 0xa0
+      expected := k.copySlice 0 expected expected.size 32 false
+    unless Rlp.encodeItems items == expected &&
+        Rlp.encode (.list items) == (Hex.parseBytes header).get! ++ expected do
+      throw (IO.userError s!"RLP access list with {n} keys")
+
 def run : IO Unit := do
+  accessKeyLists
   let verify := Transaction.authenticate Fork.spuriousDragon 1
   let tx := eip155
   unless (verify tx).isOk && !(Transaction.authenticate .homestead 1 tx).isOk &&

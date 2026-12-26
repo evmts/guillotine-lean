@@ -11,7 +11,12 @@ python3 -B scripts/check_lean_hygiene.py --stats
 python3 -B -m unittest -v scripts/test_check_lean_hygiene.py
 
 echo "==> [2/4] Kernel axiom & vacuity audit (GuillotineLint)"
-lake build GuillotineLint
+lake build GuillotineLint guillotine-lean-bench guillotine-lean-eest guillotine-lean-test
+# Each executable defines a root-level main. PrecompileTests is in the library manifest.
+for module in Bench Eest Tests; do
+  printf 'import GuillotineLint.AxiomCheck\nimport %s\n#audit_executable %s\n' "$module" "$module" |
+    lake env lean --stdin
+done
 
 echo "==> [3/4] Axiom audit summary"
 lake env lean scripts/axioms.lean

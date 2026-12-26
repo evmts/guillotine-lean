@@ -28,11 +28,12 @@ def precompileOutcome (f : Fork) (target gas : Nat) (input : Bytes) : Option Out
 
 /-- Per EIP-7702 only one designation is followed. A designated precompile
     supplies empty code. The extra access charge belongs to the calling frame. -/
-def stepCall (ctx : Ctx) (fr : Frame) (st : State) (kind : CallKind) : Step := Id.run do
+@[inline] def stepCallWith {α : Type} (finish : Step → Option Nat → α)
+    (ctx : Ctx) (fr : Frame) (st : State) (kind : CallKind) : α := Id.run do
   let f := ctx.fork
   let hasValue := kind == .call || kind == .callcode
   let argc := if hasValue then 7 else 6
-  if fr.sp < argc then return failWith st "stack underflow"
+  if fr.sp < argc then return finish (failWith st "stack underflow") none
   let gasReq := fr.arg 0
   let target := fr.arg 1 % addressMask
   let value := if hasValue then fr.arg 2 else 0
@@ -51,31 +52,37 @@ def stepCall (ctx : Ctx) (fr : Frame) (st : State) (kind : CallKind) : Step := I
   if let some addr := delegate then
     cost := cost + Gas.accountAccessCost f .call (!s.isWarmAddr f addr)
     s := s.warmAddr addr
-  if fr.gas < cost then return failWith s "out of gas"
-  if kind == .call && value != 0 && fr.isStatic then return failWith s "write protection"
+  if fr.gas < cost then return finish (failWith s "out of gas") none
+  if kind == .call && value != 0 && fr.isStatic then return finish (failWith s "write protection") none
   let available := fr.gas - cost
-  let some fwd := Gas.callForwardedGas f available gasReq | return failWith s "out of gas"
+  let some fwd := Gas.callForwardedGas f available gasReq | return finish (failWith s "out of gas") none
   let childGas := fwd + Gas.callStipendFor (value != 0)
   let mem := memExtend fr.memory memEnd
   let input := memRead mem inOff inLen
   let parent := {fr with gas := available-fwd, memory := mem, stack := fr.drop argc, pc := fr.pc+1}
+  -- Record the deduction before resume credits unused gas (including the stipend).
+  let charged := some (cost + fwd)
   if fr.depth >= callDepthLimit || (hasValue && value > s.balance fr.address) then
-    return .next (resume parent (emptyOutcome .failure childGas) outOff outLen) s
+    return finish (.next (resume parent (emptyOutcome .failure childGas) outOff outLen) s) charged
   let cp := s.checkpoint
   if kind == .call then s := openCall f s fr.address target value
   if kind == .staticcall then s := s.touch target
   if let some o := precompileOutcome f target childGas input then
-    return .next (resume parent o outOff outLen) (if o.status == .success then s else s.rollbackNested cp)
+    return finish (.next (resume parent o outOff outLen) (if o.status == .success then s else s.rollbackNested cp)) charged
   let childCode := match delegate with | some a => delegatedCode f s a | none => code
   if childCode.size == 0 then
-    return .next (resume parent (emptyOutcome .success childGas) outOff outLen) s
+    return finish (.next (resume parent (emptyOutcome .success childGas) outOff outLen) s) charged
   let child : Frame := {
     code := childCode, gas := childGas,
     address := if kind == .call || kind == .staticcall then target else fr.address,
     caller := if kind == .delegatecall then fr.caller else fr.address,
     value := if kind == .delegatecall then fr.value else value, calldata := input,
     isStatic := fr.isStatic || kind == .staticcall, depth := fr.depth + 1}
-  return .call child cp parent outOff outLen s
+  return finish (.call child cp parent outOff outLen s) charged
+
+/-- Specialization drops the trace-only charge in unobserved execution. -/
+def stepCall (ctx : Ctx) (fr : Frame) (st : State) (kind : CallKind) : Step :=
+  stepCallWith (fun result _ => result) ctx fr st kind
 
 def createAddress (creator nonce : Nat) (init : Bytes) (salt : Option Nat) : Nat :=
   let preimage := match salt with

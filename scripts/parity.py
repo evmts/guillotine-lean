@@ -20,15 +20,28 @@ def measure(binary, engine, path, mode, args):
     if run.returncode:
         raise ValueError(f"{engine} exited {run.returncode}: {run.stderr[-4000:]}")
     row = json.loads(run.stdout)
+    if not isinstance(row, dict):
+        raise ValueError(f"{engine} returned a non-object measurement")
     for key, expected in [("status", "ok"), ("mode", mode), ("engine", engine)]:
         if row.get(key) != expected:
             raise ValueError(f"{engine} returned {key}={row.get(key)!r}")
-    if engine == "guillotine-lean" and row.get("samples") != args.samples:
+    if engine == "guillotine-lean" and (type(row.get("samples")) is not int or row["samples"] != args.samples):
         raise ValueError(f"unexpected Lean sample count: {row.get('samples')!r}")
+    for key, kind in (("workload", str), ("success", bool), ("gas_used", int), ("output_hex", str)):
+        if type(row.get(key)) is not kind:
+            raise ValueError(f"{engine} returned invalid {key}")
     for key in ("median_ns", "mean_ns", "p95_ns"):
-        if not isinstance(row.get(key), (int, float)) or not math.isfinite(row[key]) or row[key] < 0:
+        if (type(row.get(key)) not in (int, float) or not math.isfinite(row[key]) or
+                row[key] < 0 or (key == "median_ns" and row[key] == 0)):
             raise ValueError(f"{engine} returned invalid {key}")
     return row
+
+
+def speed_ratio(before, after):
+    ratio = before / after
+    if not math.isfinite(ratio) or ratio <= 0:
+        raise ValueError("invalid speed ratio")
+    return ratio
 
 
 def compare(path, mode, args):
@@ -71,8 +84,8 @@ def main():
             try:
                 row = future.result()
                 if row["match"]:
+                    ratios[m].append(speed_ratio(row["zig_ns"], row["lean_ns"]))
                     succeeded += 1
-                    ratios[m].append(row["zig_ns"] / row["lean_ns"])
             except Exception as exc:
                 row = {"workload": p.stem, "mode": m, "match": False, "error": str(exc)}
             print(json.dumps(row), flush=True)

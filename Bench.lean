@@ -1,8 +1,13 @@
 import Guillotine.Trace
+import Guillotine.Trie
 
 open Guillotine GuillotineSpec Evm Lean
 
 namespace Bench
+
+inductive TraceMode where
+  | fleet | eip3155 | profile
+  deriving BEq
 
 structure Options where
   path : String := ""
@@ -11,7 +16,7 @@ structure Options where
   minimum : Nat := 15
   maximum : Nat := 200
   targetMs : Nat := 1500
-  trace : Option (Bool × String) := none
+  trace : Option (TraceMode × String) := none
 
 private def options : List String → Options → Except String Options
   | [], o =>
@@ -23,9 +28,11 @@ private def options : List String → Options → Except String Options
       | "--workload" => pure {o with path := value}
       | "--engine" => if value == Trace.engine then pure o else throw "unknown engine"
       | "--mode" => if value == "cold" || value == "warm" then pure {o with mode := value} else throw "invalid mode"
-      | "--trace" | "--trace-profile" =>
+      | "--trace" | "--trace-eip3155" | "--trace-profile" => do
         if o.trace.isSome then throw "choose a single trace destination"
-        else pure {o with trace := some (flag == "--trace-profile",value)}
+        let kind : TraceMode := if flag == "--trace-profile" then .profile
+          else if flag == "--trace-eip3155" then .eip3155 else .fleet
+        pure {o with trace := some (kind,value)}
       | _ => do
         let some n := value.toNat? | throw s!"invalid value for {flag}"
         if n > 10000000 then throw s!"{flag} exceeds 10000000"
@@ -134,27 +141,34 @@ private def settle (w : Workload) (o : Outcome) (s : State) : Result :=
   let left := Gas.applyRefund w.ctx.fork w.gas o.gasLeft refund
   ⟨o.status == .success, max w.floor (w.gas-left), o.output⟩
 
-private def dispatch [Monad m] (vm : Ctx → Nat → Frame → State → m (Outcome × State))
-    (precompile : Nat → m Unit) (w : Workload) : m Result := do
-  if w.gas < w.intrinsic then return ⟨false, w.gas, .empty⟩
+/-- Once admitted, neither the calldata floor nor net consumption can exceed the limit. -/
+private theorem settle_gasUsed_le (w : Workload) (o : Outcome) (s : State)
+    (admitted : max w.intrinsic w.floor ≤ w.gas) : (settle w o s).gasUsed ≤ w.gas := by
+  simp only [settle]
+  omega
+
+@[inline] private def dispatch [Monad m] {α : Type} (vm : Ctx → Nat → Frame → State → m (Outcome × State))
+    (precompile : Nat → m Unit) (w : Workload) (finish : Result → State → α) : m α := do
+  if w.gas < max w.intrinsic w.floor then return finish ⟨false, w.gas, .empty⟩ w.pre
   let fr := w.frame
   if w.pre.balance fr.caller < fr.value then
-    return settle w ⟨.failure, fr.gas, .empty, "insufficient balance"⟩ w.pre
+    return finish (settle w ⟨.failure, fr.gas, .empty, "insufficient balance"⟩ w.pre) w.pre
   let st := openCall w.ctx.fork w.pre fr.caller fr.address fr.value
   if let some outcome := precompileOutcome w.ctx.fork fr.address fr.gas fr.calldata then
     precompile fr.address
-    return settle w outcome st
+    return finish (settle w outcome st) st
   let (fr,st) := match delegateTarget w.ctx.fork fr.code with
     | some a => ({fr with code := delegatedCode w.ctx.fork st a}, st.warmAddr a)
     | none => (fr,st)
   let (o,s) ← vm w.ctx (fr.gas + 1040) fr st
-  return settle w o s
+  return finish (settle w o s) s
 
 /-- Specializing to Id selects the uninstrumented native interpreter in timed samples. -/
-private def execute (w : Workload) : Result := Id.run (dispatch Evm.run (fun _ => pure ()) w)
+private def execute (w : Workload) : Result :=
+  Id.run (dispatch Evm.run (fun _ => pure ()) w (fun r _ => r))
 
-private def observed (w : Workload) (record : Event → IO Unit) :=
-  dispatch (Evm.runObserved record) (fun a => record (.precompile a)) w
+private def observed (w : Workload) (record : Event → IO Unit) : IO Result :=
+  dispatch (Evm.runObserved record) (fun a => record (.precompile a)) w (fun r _ => r)
 
 /-- Reading the input reference inside the clock interval keeps the compiler from
     sharing a pure interpreter result across repeated samples. -/
@@ -186,8 +200,8 @@ private def sample (opts : Options) (w : Workload) : IO Unit := do
     ("status",toJson "ok"), ("mode", toJson opts.mode), ("median_ns", .num median), ("mean_ns", .num mean),
     ("p95_ns", toJson ns[(95*n-1)/100]!), ("samples", toJson n)])).compress
 
-private def traced (mode : String) (profile : Bool) (w : Workload) (out : IO.FS.Stream) : IO Unit := do
-  if profile then
+private def traced (mode : String) (kind : TraceMode) (w : Workload) (out : IO.FS.Stream) : IO Unit := do
+  if kind == .profile then
     let reference := execute w
     let result ← IO.mkRef reference
     let wall ← timed (← IO.mkRef w) result
@@ -197,6 +211,14 @@ private def traced (mode : String) (profile : Bool) (w : Workload) (out : IO.FS.
     let c ← counters.get
     unless c.tier0 + c.tier1 == c.total do throw <| IO.userError "inconsistent opcode and dispatch counts"
     out.putStrLn (Trace.profile w.ctx.fork c mode wall (fields w r)).compress
+  else if kind == .eip3155 then
+    let record := Trace.writeEipStep w.ctx.fork out
+    let (r,s) ← dispatch (Evm.runObserved record) (fun a => record (.precompile a)) w Prod.mk
+    let state := if r.ok then finalizeTxState w.ctx.fork s else w.pre
+    out.putStrLn (Json.mkObj [
+      ("stateRoot", toJson (Trace.hexBytes (Trie.stateRoot state))),
+      ("gasUsed", toJson (Trace.quantity r.gasUsed)), ("output", toJson (Trace.hexBytes r.out)),
+      ("pass", toJson r.ok), ("fork", toJson w.ctx.fork.name)]).compress
   else
     let seq ← IO.mkRef 0
     let r ← observed w (Trace.writeStep w.ctx.fork out seq)
@@ -209,7 +231,7 @@ def main (args : List String) : IO UInt32 := do
     | .error msg => do IO.eprintln msg; return 2
   let contents ← IO.FS.readFile opts.path
   let json ← IO.ofExcept (Json.parse contents)
-  let w ← IO.ofExcept (prepare json opts.mode (opts.trace.any fun (profile,_) => !profile))
+  let w ← IO.ofExcept (prepare json opts.mode (opts.trace.any fun (kind,_) => kind != .profile))
   match opts.trace with
   | none => sample opts w
   | some (p, "-") => traced opts.mode p w (← IO.getStdout)

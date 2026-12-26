@@ -64,16 +64,13 @@ def loadWord (data : @& ByteArray) (off : Nat) : U256 :=
 
 /-- Eight big-endian bytes that straddle the end of the array. -/
 def tailLimb (data : @& ByteArray) (off : UInt64) : UInt64 :=
-  ((byteAt data off).toUInt64 <<< 56) ||| ((byteAt data (off+1)).toUInt64 <<< 48) |||
-  ((byteAt data (off+2)).toUInt64 <<< 40) ||| ((byteAt data (off+3)).toUInt64 <<< 32) |||
-  ((byteAt data (off+4)).toUInt64 <<< 24) ||| ((byteAt data (off+5)).toUInt64 <<< 16) |||
-  ((byteAt data (off+6)).toUInt64 <<< 8) ||| (byteAt data (off+7)).toUInt64
+  paddedLimb data off.toNat
 
 /-- Eight big-endian bytes at a machine-word offset, zero past the end. -/
 @[inline] def limbAtU (data : @& ByteArray) (off : UInt64) : UInt64 :=
   let o := off.toUSize
-  if h : o < 0x80000000 ∧ o + USize.ofNat 8 ≤ data.usize then
-    limbU data o (by decide) h.1 h.2 0 (by decide)
+  if h : off < 0x80000000 ∧ o < 0x80000000 ∧ o + USize.ofNat 8 ≤ data.usize then
+    limbU data o (by decide) h.2.1 h.2.2 0 (by decide)
   else tailLimb data off
 
 /-- No machine offset truncation: huge CALLDATALOAD indices read zero. -/
