@@ -23,8 +23,11 @@ private def parse : Options → List String → Except String Options
       | "0" | "tier0" => pure Tier.tier0
       | "1" | "tier1" => pure Tier.tier1
       | "reference" => pure Tier.reference
-      | _ => throw "tier must be adaptive, 0, or 1"
+      | _ => throw "tier must be adaptive, 0, 1, or reference"
     parse {opts with tier := t} xs
+  | _, [x] =>
+    if ["--dir", "--file", "--threads", "--tier"].contains x then .error s!"missing value for {x}"
+    else .error s!"invalid option {x}"
   | _, x :: _ => .error s!"invalid option {x}"
 
 private partial def collect (p : FilePath) (files : Array FilePath) : IO (Array FilePath) := do
@@ -50,9 +53,12 @@ private def worker (paths : Array FilePath) (tier : Tier) (first stride : Nat) :
 
 def main (args : List String) : IO UInt32 := do
   let dir := (← IO.getEnv "EEST_DIR").getD "/tmp/eest/fixtures/state_tests"
-  let .ok opts := parse {dir} args | do
-    IO.eprintln "usage: guillotine-lean-eest [--dir PATH | --file PATH] [--tier adaptive|0|1] [--threads N]"
-    return 2
+  let opts ← match parse {dir} args with
+    | .ok o => pure o
+    | .error msg => do
+      IO.eprintln msg
+      IO.eprintln "usage: guillotine-lean-eest [--dir PATH | --file PATH] [--tier adaptive|0|1|reference] [--threads 1..256]"
+      return 2
   let paths ← match opts.file with
     | some file => pure #[file]
     | none => collect opts.dir #[]

@@ -33,17 +33,21 @@ private def options : List String → Options → Except String Options
         let kind : TraceMode := if flag == "--trace-profile" then .profile
           else if flag == "--trace-eip3155" then .eip3155 else .fleet
         pure {o with trace := some (kind,value)}
-      | _ => do
+      | "--warmup" | "--min-samples" | "--max-samples" | "--target-ms" => do
         let some n := value.toNat? | throw s!"invalid value for {flag}"
         if n > 10000000 then throw s!"{flag} exceeds 10000000"
         match flag with
         | "--warmup" => pure {o with warmup := n}
         | "--min-samples" => pure {o with minimum := n}
         | "--max-samples" => pure {o with maximum := n}
-        | "--target-ms" => pure {o with targetMs := n}
-        | _ => throw s!"unknown option {flag}"
+        | _ => pure {o with targetMs := n}
+      | _ => throw s!"unknown option {flag}"
     options rest o
-  | [k], _ => .error s!"missing value for {k}"
+  | [k], _ =>
+    if ["--workload", "--engine", "--mode", "--trace", "--trace-eip3155", "--trace-profile",
+        "--warmup", "--min-samples", "--max-samples", "--target-ms"].contains k then
+      .error s!"missing value for {k}"
+    else .error s!"unknown option {k}"
 
 private def number (j : Json) : Except String Nat := do
   if let .ok n := j.getNat? then return n

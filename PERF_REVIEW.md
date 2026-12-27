@@ -95,14 +95,14 @@ C and C++ ports: roughly 25
 4. **Calls rebuild frames and convert words to bignums.** `stepCall` spends its time in `lean_nat_big_mul` and `lean_nat_big_add`. `loop_staticcall` is unchanged at 0.04×, and callgrind shows a `lean_copy_sarray` of 2.9 M instructions there, which is a remaining non-linear copy.
 5. **Cold proofs still dominate small transactions.** `aggregation_router_v6` runs 845 proofs for 19,606 opcodes.
 
-Five workloads regressed in the same-container comparison: `deep_call_revert` warm (0.78×), `loop_transient_storage` warm (0.90×), `push0_proxy` warm (0.57×), `airdrop` cold (0.47×) and `loop_staticcall` cold (0.95×). None of the five is diagnosed. The first three are call or transient-storage paths, and the likely cause is the batch entry and exit around each slow opcode. `airdrop` cold is a 75-opcode transaction that measured between 7.8 and 22.4 µs across four runs, against 9 to 17 µs for the previous release.
+The [same-container comparison](BENCHMARKS.md#before-and-after-in-one-container) measured slower medians on 9 of 45 workloads warm and 8 of 45 cold. The largest warm slowdown was `push0_proxy` (0.57×). Cold, `airdrop` measured 0.47×, followed by `precompile_ecrecover` (0.68×) and `precompile_bls12_381` (0.76×). The causes are still open. Repeat the measurements before attributing them to a code change. For example, the 75-opcode `airdrop` took 7.8 to 22.4 µs cold across four runs, compared with 9 to 17 µs for the previous release.
 
 ## Not done
 
 - **Unified `SlotTable` with a 64-entry memo.** Single-probe access is in. Keys and values are still natural numbers in a `Std.HashMap`.
 - **`PUSH+SWAP1+DIV` with an analysis-time reciprocal.** The tag table has one byte per instruction and no room for a reciprocal.
 - **One contiguous stack slab per transaction.** Each frame grows its own slab on demand.
-- **Proofs about the tag table.** The theorems cover the JUMPDEST decision procedure including the new anchor and machine-word window. They do not yet state that every "proven" bit in a tag table marks a valid destination. EEST in four modes and a differential unit test cover that today.
+- **Proof coverage.** [`compileFrom_tags_sound` and `arrive_sound`](Guillotine/Analysis.lean#L462-L527) preserve `TagsJumpSound` given a sound input table. Every set proven-JUMPDEST bit identifies a valid instruction boundary containing `0x5b`. The remaining gaps include initial allocation with `Bytes.zeros`, fused handler execution in `Guillotine/Hot.lean` and the full interpreter loop.
 
 ## Next action
 

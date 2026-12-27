@@ -103,7 +103,7 @@ else
   if [[ "$NEED_BENCH" == "1" ]]; then targets+=(guillotine-lean-bench); fi
   lake build "${targets[@]}"
   ./scripts/check_proofs.sh
-  python3 -B -m unittest -v scripts/test_tools.py scripts/test_eest.py
+  python3 -B -m unittest -v scripts/test_tools.py scripts/test_eest.py scripts/test_cli_args.py
   bash scripts/test_prerequisites.sh
   .lake/build/bin/guillotine-lean-test
   .lake/build/bin/precompile-tests

@@ -61,7 +61,12 @@ workloads at 0.25x+    8 / 8     13 / 13  (warm / cold, of 45)
 | `usdt` | 5.47 | 36.99 | 38.02 | 0.1439× | 0.97× | 3.96 | 352.83 | 28.38 | 0.1395× | 12.43× |
 | `weth` | 2.89 | 25.29 | 15.03 | 0.1923× | 1.68× | 2.52 | 86.63 | 18.49 | 0.1363× | 4.69× |
 
-Container hosts differ in speed by up to 2×, so absolute microseconds are comparable only within one job. The largest gains are `precompile_sha256` (33× warm) and cold `univ2_router` (42×). `deep_call_revert`, `loop_transient_storage` and `push0_proxy` are slower warm, and `airdrop` and `loop_staticcall` are slower cold.
+Container hosts differ in speed by up to 2×, so absolute microseconds are comparable only within one job. The largest gains are `precompile_sha256` (33× warm) and cold `univ2_router` (42×).
+
+A speedup below 1.00× means the current median took longer. These are the measured slowdowns, ordered from largest to smallest. Five samples per mode cannot establish whether small differences are repeatable.
+
+- **Warm (9)** `push0_proxy` (0.57×), `deep_call_revert` (0.78×), `precompile_modexp` (0.89×), `loop_transient_storage` (0.90×), `precompile_p256verify` (0.97×), `usdt` (0.97×), `precompile_kzg` (0.98×), `uniswap_v2_pair` (0.98×), `precompile_bls12_381` (0.99×).
+- **Cold (8)** `airdrop` (0.47×), `precompile_ecrecover` (0.68×), `precompile_bls12_381` (0.76×), `precompile_p256verify` (0.84×), `precompile_bn254_pairing` (0.89×), `loop_staticcall` (0.95×), `precompile_modexp` (0.96×), `cold_large_contract` (0.99×).
 
 ## Instruction counts
 
