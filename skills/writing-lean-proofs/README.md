@@ -38,7 +38,8 @@ absolute requirement) are qualified in the anti-patterns reference.
 
 ## Contents
 
-All paths below are relative to `skills/writing-lean-proofs/`:
+This README adapts the [Trail of Bits plugin README](https://github.com/trailofbits/skills/blob/149d7b21f4067765b82e67029730b42d228ef4b4/plugins/writing-lean-proofs/README.md)
+under [CC BY-SA 4.0](LICENSE). Paths are relative to this directory.
 
 - `SKILL.md` — workflow, extraction ladder, quick-reference rules
 - `references/library-design.md` — definitions, APIs, abstraction
@@ -55,13 +56,11 @@ All paths below are relative to `skills/writing-lean-proofs/`:
 
 ## Evals
 
-`evals/` contains a review-flow eval suite: Lean fixtures (derived from a
-real formal-verification project) with known planted flaws and known
-non-flaws, natural review prompts, per-case rubrics, and a runner that
-compares a baseline arm against a skill arm using an LLM judge. See
-[evals/README.md](evals/README.md). `evals/run.sh --self-test` checks offline
-grader-schema and isolation fixtures; `--self-test-live` checks the real grader
-against known-bad and known-good reviews and makes paid model calls.
+This repository includes the skill and its references. The full Trail of
+Bits plugin also includes a suite for evaluating reviews of Lean files.
+To run it, follow the [upstream eval guide](https://github.com/trailofbits/skills/blob/149d7b21f4067765b82e67029730b42d228ef4b4/plugins/writing-lean-proofs/evals/README.md)
+at the pinned revision. The offline self-test runs locally in that checkout.
+The live self-test makes paid model calls.
 
 ## When not to use
 
