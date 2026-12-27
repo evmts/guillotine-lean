@@ -111,6 +111,66 @@ theorem slots_disjoint (i j : Nat) (hij : i < j) (hj : j < 1024) :
   rw [slot_offset i (Nat.lt_trans hij hj), slot_offset j hj]
   omega
 
+/-- A machine-size limb offset agrees with the unbounded slot arithmetic. -/
+theorem limb_offset (i k : Nat) (hi : i < 1024) (hk : k < 4) :
+    ((4 * (i.toUInt64 + 1)).toUSize + USize.ofNat k).toNat = 4 * (i + 1) + k := by
+  have big : 4294967296 ≤ 2 ^ System.Platform.numBits := USize.le_size
+  have kv : (USize.ofNat k).toNat = k := USize.toNat_ofNat_of_lt' (Nat.lt_of_lt_of_le (by omega) USize.le_size)
+  have slot : 4 * (i + 1) < 2 ^ System.Platform.numBits := by omega
+  rw [USize.toNat_add, UInt64.toNat_toUSize, slot_offset i hi, kv,
+    Nat.mod_eq_of_lt slot, Nat.mod_eq_of_lt (by omega)]
+
+/-- Updating one limb outside the read window leaves all four fields unchanged.
+    No property of the floating-point representation is needed. -/
+private theorem readWord_uset_ne {d : FloatArray} {i : USize} {v : Float}
+    {hi : i.toNat < d.size} {off : UInt64}
+    (apart : ∀ k : Nat, k < 4 → i.toNat ≠ (off.toUSize + USize.ofNat k).toNat) :
+    readWord (d.uset i v hi) off = readWord d off := by
+  have same : (d.uset i v hi).usize = d.usize := congrArg Nat.toUSize (size_uset d i v hi)
+  have untouched (j : USize) (ne : i.toNat ≠ j.toNat)
+      (h₁ : j.toNat < (d.uset i v hi).size) (h₂ : j.toNat < d.size) :
+      (d.uset i v hi).uget j h₁ = d.uget j h₂ := by
+    cases d
+    exact Array.getElem_set_ne hi h₂ ne
+  by_cases h : off.toUSize < 0x80000000 ∧ off.toUSize + USize.ofNat 4 ≤ d.usize
+  · have h' : off.toUSize < 0x80000000 ∧ off.toUSize + USize.ofNat 4 ≤ (d.uset i v hi).usize := by
+      rwa [same]
+    simp only [readWord, dite_eq_left h', dite_eq_left h]
+    congr 1
+    · exact congrArg Float.toBits (untouched _ (apart 0 (by decide)) _ _)
+    · exact congrArg Float.toBits (untouched _ (apart 1 (by decide)) _ _)
+    · exact congrArg Float.toBits (untouched _ (apart 2 (by decide)) _ _)
+    · exact congrArg Float.toBits (untouched _ (apart 3 (by decide)) _ _)
+  · have h' : ¬(off.toUSize < 0x80000000 ∧ off.toUSize + USize.ofNat 4 ≤ (d.uset i v hi).usize) := by
+      rwa [same]
+    simp only [readWord, dite_eq_right h', dite_eq_right h]
+
+/-- A full word write cannot change a disjoint read, even on a short slab. -/
+theorem readWord_writeWord_ne (d : FloatArray) (dst src : UInt64) (w : U256)
+    (apart : ∀ k : Nat, k < 4 → ∀ l : Nat, l < 4 →
+      (dst.toUSize + USize.ofNat k).toNat ≠ (src.toUSize + USize.ofNat l).toNat) :
+    readWord (writeWord d dst w) src = readWord d src := by
+  unfold writeWord
+  dsimp only
+  split
+  · rw [readWord_uset_ne (apart 3 (by decide)), readWord_uset_ne (apart 2 (by decide)),
+      readWord_uset_ne (apart 1 (by decide)), readWord_uset_ne (apart 0 (by decide))]
+  · rfl
+
+/-- Replacing any slot of a legal-height stack preserves every other observable word. -/
+theorem get_set_ne (s : Stack) (i j : Nat) (w : U256)
+    (height : s.size ≤ 1024) (ne : i ≠ j) :
+    (s.set i w).get j = s.get j := by
+  by_cases hi : i < s.size
+  · by_cases hj : j < s.size
+    · simp only [set, ite_eq_left hi, get, ite_eq_left hj]
+      apply readWord_writeWord_ne
+      intro k hk l hl
+      rw [limb_offset i k (by omega) hk, limb_offset j l (by omega) hl]
+      omega
+    · simp only [get, size_set, ite_eq_right hj]
+  · simp only [set, ite_eq_right hi]
+
 @[simp] theorem size_toArray (s : Stack) : s.toArray.size = s.size := by
   simp [toArray]
 

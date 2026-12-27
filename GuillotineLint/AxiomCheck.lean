@@ -78,6 +78,7 @@ def flagshipAnchors : List Name :=
   , `Guillotine.Stack.size_uset
   , `Guillotine.Stack.size_push
   , `Guillotine.Stack.size_shrink_le
+  , `Guillotine.Stack.get_set_ne
   , `Guillotine.Memory.loadWordFast_eq_loadWord
   , `Guillotine.Memory.size_storeWord
   , `Guillotine.scanTo_sound

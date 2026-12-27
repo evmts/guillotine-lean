@@ -108,6 +108,57 @@ private def stackTrace (seed : UInt64) : IO Unit := do
     unless actual.toArray == model && actual.get model.size == 0 do
       throw <| IO.userError s!"stack trace seed={seed} step={step} expected height={model.size}"
 
+/-- A live snapshot forces the shared-slab path through each of the 1,024
+    writes. Every replacement must preserve both neighbors and the snapshot. -/
+private def stackSetTests : IO Unit := do
+  let words := (Array.range 1024).map fun i =>
+    let n := i.toUInt64
+    U256.mk n (n + 1024) (n + 2048) (n + 3072)
+  let snapshot := words.foldl Stack.push Stack.empty
+  let replacement : U256 := ⟨0x7ff0000000000001, 0xfff8000000000000, 0x8000000000000000, 0xffffffffffffffff⟩
+  for i in [:words.size] do
+    let updated := snapshot.set i replacement
+    unless updated.toArray == words.set! i replacement && snapshot.get i == words[i]! do
+      throw <| IO.userError s!"shared stack write at {i}"
+  for i in [1024, 1025, 2^64, 2^64 + 1] do
+    expect s!"absent slot {i} cannot alias a live word" ((snapshot.set i replacement).toArray == words)
+  expect "snapshot retained every limb" (snapshot.toArray == words)
+
+/-- Drain every word to memory in bottom-to-top order after one stack opcode.
+    PUSH2 offsets include the boundary at 256 bytes. -/
+private def drainStack (height : Nat) : String := Id.run do
+  let mut code := ""
+  for i in [:height] do
+    code := code ++ "61" ++ Hex.ofBytes (Bytes.ofNatBE (32 * (height - i - 1)) 2) ++ "52"
+  return code ++ "61" ++ Hex.ofBytes (Bytes.ofNatBE (32 * height) 2) ++ "5ff3"
+
+/-- Test each DUP and SWAP at its minimum depth, one word short and at capacity.
+    Compare returned bytes with a list permutation independent of the interpreter. -/
+private def stackOpcodeTests : IO Unit := do
+  let word := fun (i : Nat) => Bytes.ofNatBE ((i+1) * (2^192 + 2^128 + 2^64 + 1)) 32
+  let full := String.join (List.replicate 1024 "5f")
+  for depth in [1:17] do
+    for dup in [false, true] do
+      let op := Hex.ofNat ((if dup then 0x7f else 0x8f) + depth)
+      let middle := (List.range (depth - 1)).map fun i => word (i+1)
+      let input := [word 0] ++ middle ++ (if dup then [] else [word depth])
+      let output := if dup then input ++ [word 0] else [word depth] ++ middle ++ [word 0]
+      let expected := output.foldl (· ++ ·) ByteArray.empty
+      let push := fun (words : List ByteArray) => String.join (words.map fun w => "7f" ++ Hex.ofBytes w)
+      let program := push input ++ op ++ drainStack output.length
+      -- Each PUSH and stack instruction costs three. Each store costs three
+      -- for its offset, three for MSTORE, and three for memory (at most 17 words).
+      let gas := 3 * input.length + 3 + 9 * output.length + 5
+      for tier in [Tier.reference, .tier0, .tier1, .adaptive] do
+        let label := s!"stack opcode 0x{op} {repr tier}"
+        let (ok, _) := execute program gas tier
+        expect label (ok.status == .success && ok.gasLeft == 0 && ok.output == expected)
+        let (short, _) := execute (push input.tail ++ op ++ "00") 10000 tier
+        expect (label ++ " underflow") (short.status == .failure && short.gasLeft == 0)
+        let (limit, _) := execute (full ++ op ++ "00") 10000 tier
+        expect (label ++ " capacity") (if dup then limit.status == .failure && limit.gasLeft == 0
+          else limit.status == .success && limit.gasLeft == 10000 - 2 * 1024 - 3)
+
 private def unitTests : IO Unit := do
   U256Tests.run
   TrieTests.run
@@ -115,6 +166,8 @@ private def unitTests : IO Unit := do
   TransactionTests.run
   fuelTests
   dispatchTests
+  stackSetTests
+  stackOpcodeTests
   let data := (Hex.parseBytes "010203040506070809").get!
   for i in [:8] do
     for off in [data.size - i - 1, data.size, Gas.u64Max - i] do
