@@ -91,6 +91,26 @@ theorem get_oob (s : Stack) (i : Nat) (h : s.size ≤ i) : s.get i = 0 := by
   unfold get
   simp only [Nat.not_lt_of_ge h, ↓reduceIte]
 
+/-- A shrink hides all discarded words, even when their bits remain in the slab. -/
+theorem get_shrink (s : Stack) (n i : Nat) :
+    (s.shrink n).get i = if i < n then s.get i else 0 := by
+  by_cases h : i < n
+  · simp [get, shrink, Nat.lt_min, h]
+  · simp [h, get_oob (s.shrink n) i (Nat.le_trans (size_shrink_le s n) (Nat.le_of_not_lt h))]
+
+/-- The executable offset expression cannot wrap at any legal EVM stack index. -/
+theorem slot_offset (i : Nat) (h : i < 1024) :
+    (4 * (i.toUInt64 + 1)).toNat = 4 * (i + 1) := by
+  simp only [Nat.toUInt64, UInt64.toNat_mul, UInt64.toNat_add, UInt64.toNat_ofNat',
+    UInt64.reduceToNat, Nat.reducePow]
+  omega
+
+/-- The last limb of a lower slot lies strictly before the next occupied slot. -/
+theorem slots_disjoint (i j : Nat) (hij : i < j) (hj : j < 1024) :
+    (4 * (i.toUInt64 + 1)).toNat + 3 < (4 * (j.toUInt64 + 1)).toNat := by
+  rw [slot_offset i (Nat.lt_trans hij hj), slot_offset j hj]
+  omega
+
 @[simp] theorem size_toArray (s : Stack) : s.toArray.size = s.size := by
   simp [toArray]
 

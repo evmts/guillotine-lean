@@ -13,6 +13,16 @@ Run the unit tests and proofs inside the project's Cloudflare Container. The fix
 NEED_EEST=1 ./scripts/cf_run.sh
 ```
 
+The unit runner replays three 4,096-step stack traces. Each fills all 1,024
+slots, shrinks to zero, regrows, then mixes full-width writes, pushes and
+shrinks. After each operation it compares the live words and first hidden
+read with an independent array. A failure prints the seed and step. Rerun
+`./scripts/cf_run.sh` to replay the same traces.
+
+[Stack.lean](Guillotine/Stack.lean) proves the exact read after a shrink,
+the absence of offset wrap at legal indices and separation of the four-limb
+slots. The native bit-preserving float storage is exercised by the tests.
+
 | Execution mode | Passed | Failed | Cloudflare run |
 | --- | ---: | ---: | --- |
 | Adaptive | 66,652 | 0 | `feaff4a1373c4157d53f7d37` |

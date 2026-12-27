@@ -79,6 +79,35 @@ private def dispatchTests : IO Unit := do
   let c ← bounded cold (testFrame "5f5b6001018060051160015760005260206000f3" 162) {} 39 .success
   expect "jump after promotion consumes destination" (c.total == 46 && c.dispatches == 39 && c.promotions == 1)
 
+/-- Compare every live word and the first hidden one after each mutation.
+    Force a full slab, a shrink to zero and regrowth before random operations. -/
+private def stackTrace (seed : UInt64) : IO Unit := do
+  let next := fun (x : UInt64) => x * 6364136223846793005 + 1442695040888963407
+  let mut state := seed
+  let mut actual := Stack.empty
+  let mut model : Array U256 := #[]
+  for step in [:4096] do
+    let a := next state
+    let b := next a
+    let c := next b
+    let d := next c
+    state := next d
+    let word : U256 := ⟨a, b, c, d⟩
+    let op := (state >>> 32).toNat % 8
+    if step == 1024 || (step > 2048 && op == 0) then
+      let n := if step == 1024 then 0 else state.toNat % (model.size + 2)
+      actual := actual.shrink n
+      model := model.extract 0 n
+    else if model.size < 1024 && (step ≤ 2048 || op < 5) then
+      actual := actual.push word
+      model := model.push word
+    else
+      let i := state.toNat % (model.size + 1)
+      actual := actual.set i word
+      if i < model.size then model := model.set! i word
+    unless actual.toArray == model && actual.get model.size == 0 do
+      throw <| IO.userError s!"stack trace seed={seed} step={step} expected height={model.size}"
+
 private def unitTests : IO Unit := do
   U256Tests.run
   TrieTests.run
@@ -154,6 +183,8 @@ private def unitTests : IO Unit := do
     for dest in [:code.size + 2] do
       expect s!"lazy proof equals full analysis {bytes} {dest}"
         (lazyDest code dest == Bytecode.isValidJumpDest (Bytecode.jumpdests code) dest)
+  for seed in [0x1227, 0x7ff8000000000001, 0xffffffffffffffff] do
+    stackTrace seed
   -- Limbs that look like NaNs must survive the unboxed stack bit for bit.
   let odd : List U256 := [⟨0x7ff0000000000001, 0xfff8000000000000, 0xffffffffffffffff, 0x7ff8000000000001⟩,
     ⟨0xfff0000000000001, 0x7fffffffffffffff, 0x8000000000000000, 0xfff7ffffffffffff⟩]
