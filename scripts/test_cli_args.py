@@ -13,6 +13,8 @@ def run(tool, *args):
 class CliArgs(unittest.TestCase):
     def test_eest_errors(self):
         for args, message in [
+            (["--dir", "fixtures", "--file", "case.json"], "--dir and --file are mutually exclusive"),
+            (["--file", "case.json", "--dir", "fixtures"], "--dir and --file are mutually exclusive"),
             (["--tier", "bogus"], "tier must be adaptive, 0, 1, or reference"),
             (["--threads", "0"], "threads must be between 1 and 256"),
             (["--threads", "257"], "threads must be between 1 and 256"),
