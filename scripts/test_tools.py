@@ -32,6 +32,14 @@ class Measurements(unittest.TestCase):
         row = dict(workload=name, engine=arg("engine"), mode=arg("mode"), status="ok",
                    samples=int(arg("min-samples")), median_ns=12, mean_ns=12, p95_ns=12,
                    success=True, gas_used=21000, output_hex="0x")
+        if row["engine"] == "guillotine":
+            row["sample_count"] = row.pop("samples")
+            if self.issue == "short":
+                row["sample_count"] -= 1
+        if self.issue == "bad-output":
+            row["output_hex"] = "0x0"
+        if self.issue == "negative-gas":
+            row["gas_used"] = -1
         if command[0].endswith("guillotine-lean-bench") and name == "case0" and row["mode"] == "warm":
             if self.issue == "zero":
                 row["median_ns"] = 0
@@ -56,6 +64,12 @@ class Measurements(unittest.TestCase):
         with patch.object(ab, "WORKLOADS", self.folder), patch.object(ab, "BASE", self.base), \
                 patch.object(subprocess, "run", self.run_binary), redirect_stdout(self.out), redirect_stderr(self.out):
             return ab.main([names])
+
+    def test_agreement_cannot_validate_malformed_results(self):
+        for issue in ("short", "bad-output", "negative-gas"):
+            with self.subTest(issue=issue):
+                self.issue = issue
+                self.assertEqual(self.compare(), 1)
 
     def test_ab_selection(self):
         for names in ("missing", "case0,missing"):

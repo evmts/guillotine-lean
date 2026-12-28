@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import json
 import math
+import re
 from pathlib import Path
 import statistics
 import subprocess
@@ -25,11 +26,14 @@ def measure(binary, engine, path, mode, args):
     for key, expected in [("status", "ok"), ("mode", mode), ("engine", engine)]:
         if row.get(key) != expected:
             raise ValueError(f"{engine} returned {key}={row.get(key)!r}")
-    if engine == "guillotine-lean" and (type(row.get("samples")) is not int or row["samples"] != args.samples):
-        raise ValueError(f"unexpected Lean sample count: {row.get('samples')!r}")
+    count = row.get("samples" if engine == "guillotine-lean" else "sample_count")
+    if type(count) is not int or count != args.samples:
+        raise ValueError(f"unexpected {engine} sample count: {count!r}")
     for key, kind in (("workload", str), ("success", bool), ("gas_used", int), ("output_hex", str)):
         if type(row.get(key)) is not kind:
             raise ValueError(f"{engine} returned invalid {key}")
+    if row["gas_used"] < 0 or not re.fullmatch(r"0x(?:[a-fA-F0-9]{2})*", row["output_hex"]):
+        raise ValueError(f"{engine} returned invalid gas or output bytes")
     for key in ("median_ns", "mean_ns", "p95_ns"):
         if (type(row.get(key)) not in (int, float) or not math.isfinite(row[key]) or
                 row[key] < 0 or (key == "median_ns" and row[key] == 0)):
