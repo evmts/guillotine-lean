@@ -1,0 +1,9 @@
+{
+  "README.md": [
+    "Tests.lean",
+    "scripts/test_tools.py",
+    "scripts/test_eest.py",
+    "scripts/test_cli_args.py",
+    "scripts/test_prerequisites.sh"
+  ]
+}

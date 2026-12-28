@@ -169,3 +169,15 @@ Proof standards follow the Trail of Bits [`writing-lean-proofs`](.agents/skills/
 4. The [gate tests](scripts/test_lean_gates.py) compare the manifest with the source inventory, exercise the production checker with omitted imports, missing theorems and forbidden dependencies, and run clean and failing examples with the package's linter flags.
 
 The theorems do not yet cover the fused handler execution bodies in [`Guillotine/Hot.lean`](Guillotine/Hot.lean), `Bytes.zeros` table allocation, or the full multi-opcode interpreter loop. The 66,652 EEST state tests in four modes and differential unit tests check those.
+
+## Checking documented behavior
+
+The [interpreter tests](Tests.lean) distinguish a child that runs out of gas from exhaustion of the execution budget. When only the child runs out of gas, the parent resumes. The default [container command](scripts/cf_run.sh) builds the test programs and runs proof checks before the interpreter and precompile tests.
+
+Run the selected checks in a Cloudflare Container from the repository root.
+
+```sh
+./scripts/cf_run.sh
+```
+
+Update this page in the same change as a [linked test](.smithers/doc-tests.json). The [Smithers check](https://github.com/smithersai/action/blob/201f5da6e2334d60b13ad220f33c391a5403cbab/docs/impact.md) on GitHub checks that dependency. Compilation and test execution stay in Cloudflare.
