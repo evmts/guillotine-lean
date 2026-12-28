@@ -172,6 +172,8 @@ The theorems do not yet cover the fused handler execution bodies in [`Guillotine
 
 ## Checking documented behavior
 
+Pass either `--dir` or `--file` to the runner. The [argument tests](scripts/test_cli_args.py) reject both together in either order. The [comparison tests](scripts/test_tools.py) reject a short sample count, malformed output hex or negative gas even if the engines agree.
+
 The [interpreter tests](Tests.lean) distinguish a child that runs out of gas from exhaustion of the execution budget. When only the child runs out of gas, the parent resumes. The default [container command](scripts/cf_run.sh) builds the test programs and runs proof checks before the interpreter and precompile tests.
 
 Run the selected checks in a Cloudflare Container from the repository root.
