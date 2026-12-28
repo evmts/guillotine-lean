@@ -1,0 +1,52 @@
+{
+ "python": "3.13.18",
+ "honest": "-- no sorry in this proof\ntheorem demo : 1 + 1 = 2 := by\n  decide\n",
+ "fake": "-- no sorry in this proof\ntheorem demo : 1 + 1 = 3 := by\n  sorry\n",
+ "runs": [
+  {
+   "label": "clean",
+   "cmd": "python3 -B scripts/check_lean_hygiene.py --stats",
+   "exit": 0,
+   "out": [
+    "lean-hygiene: OK (34 Lean files, 0 sorry/admit/axiom/native_decide/bv_decide/implemented_by/unsafe/unscoped-set_option)"
+   ]
+  },
+  {
+   "label": "honest",
+   "cmd": "python3 -B scripts/check_lean_hygiene.py --stats",
+   "exit": 0,
+   "out": [
+    "lean-hygiene: OK (35 Lean files, 0 sorry/admit/axiom/native_decide/bv_decide/implemented_by/unsafe/unscoped-set_option)"
+   ]
+  },
+  {
+   "label": "fake",
+   "cmd": "python3 -B scripts/check_lean_hygiene.py --stats",
+   "exit": 1,
+   "out": [
+    "Guillotine/Demo.lean:3: [sorry] close the proof; `sorry` is forbidden (line: `sorry`)",
+    "lean-hygiene: FAILED (1 violation(s) across 35 Lean files)"
+   ]
+  },
+  {
+   "label": "repaired",
+   "cmd": "python3 -B scripts/check_lean_hygiene.py --stats",
+   "exit": 0,
+   "out": [
+    "lean-hygiene: OK (35 Lean files, 0 sorry/admit/axiom/native_decide/bv_decide/implemented_by/unsafe/unscoped-set_option)"
+   ]
+  },
+  {
+   "label": "unit",
+   "cmd": "python3 -B -m unittest scripts/test_check_lean_hygiene.py",
+   "exit": 0,
+   "out": [
+    "....",
+    "----------------------------------------------------------------------",
+    "Ran 4 tests in 0.103s",
+    "",
+    "OK"
+   ]
+  }
+ ]
+}

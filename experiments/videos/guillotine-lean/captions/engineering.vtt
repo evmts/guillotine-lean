@@ -1,0 +1,73 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:04.708
+Two runs of the same five bytes. One gets 12 gas, the other gets 11.
+
+2
+00:00:04.708 --> 00:00:08.542
+The first succeeds and the second fails. Here is why.
+
+3
+00:00:08.542 --> 00:00:12.667
+The bytes push 3, jump there, land on a JUMPDEST and stop.
+
+4
+00:00:12.667 --> 00:00:18.250
+Tests.lean runs them in four modes. It expects success at 12 gas and failure at 11.
+
+5
+00:00:18.250 --> 00:00:23.083
+The test calls invokeTx, which builds a frame and hands it to runLoop.
+
+6
+00:00:23.083 --> 00:00:28.917
+runLoop calls Hot.run, a batched loop. Its first visit to a jump target goes to arrive.
+
+7
+00:00:28.917 --> 00:00:32.458
+Whatever the batched loop declines goes to step.
+
+8
+00:00:32.458 --> 00:00:37.458
+At the jump, the tag table has no record for byte 3, so arrive checks it.
+
+9
+00:00:37.458 --> 00:00:42.792
+No earlier byte is a PUSH long enough to cover byte 3, so the landing is valid.
+
+10
+00:00:42.792 --> 00:00:46.708
+arrive stores 0x81 for that byte: proven, visited once.
+
+11
+00:00:46.708 --> 00:00:52.125
+PUSH1 costs 3, JUMP costs 8 and JUMPDEST costs 1. Twelve gas pays for all three.
+
+12
+00:00:52.125 --> 00:00:56.958
+With 11, the run reaches the JUMPDEST with nothing left, and it fails.
+
+13
+00:00:56.958 --> 00:01:02.250
+Tier 1 compiles the code first, so one dispatch can do all three instructions.
+
+14
+00:01:02.250 --> 00:01:07.083
+It may swallow the JUMPDEST only when there is gas left to pay for it.
+
+15
+00:01:07.083 --> 00:01:12.083
+With 11 gas it stops on the JUMPDEST, so both modes give the same answer.
+
+16
+00:01:12.083 --> 00:01:17.208
+A theorem covers the single-step jump: it can only land on a real JUMPDEST.
+
+17
+00:01:17.208 --> 00:01:22.125
+The README says the fused handlers have no proof yet. Tests cover those.
+
+18
+00:01:22.125 --> 00:01:27.292
+The gas values here come from a Python model. We did not run the Lean build.

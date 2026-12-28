@@ -1,0 +1,65 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:05.542
+In Lean, the word sorry stands in for a missing proof. By default Lean only warns.
+
+2
+00:00:05.542 --> 00:00:10.708
+So this project scans for it. We will plant one and see if the scan notices.
+
+3
+00:00:10.708 --> 00:00:13.875
+The project's proof check has four stages.
+
+4
+00:00:13.875 --> 00:00:18.000
+The first is a plain Python script, so we can run it here.
+
+5
+00:00:18.000 --> 00:00:22.167
+The other three need a Lean build, and we did not run them.
+
+6
+00:00:22.167 --> 00:00:25.458
+First, scan the source exactly as published.
+
+7
+00:00:25.458 --> 00:00:30.458
+It reports 34 files, no violations and exit code 0. That is our baseline.
+
+8
+00:00:30.458 --> 00:00:33.875
+Next, add a small true theorem and scan again.
+
+9
+00:00:33.875 --> 00:00:39.000
+Still exit code 0. The scan skips comments, so the word there does no harm.
+
+10
+00:00:39.000 --> 00:00:42.833
+Now claim that 1 + 1 = 3, and use sorry as the proof.
+
+11
+00:00:42.833 --> 00:00:45.625
+Run the same command.
+
+12
+00:00:45.625 --> 00:00:50.333
+It fails with exit code 1 and names the file, the line and the rule.
+
+13
+00:00:50.333 --> 00:00:55.333
+Restore the honest proof and it passes again. Only the fake was rejected.
+
+14
+00:00:55.333 --> 00:00:58.500
+The script's own four unit tests pass too.
+
+15
+00:00:58.500 --> 00:01:04.083
+This stage reads text. Whether a proof is correct is for the Lean stages to decide.
+
+16
+00:01:04.083 --> 00:01:09.250
+Those run through cf_run.sh, which needs the project's own container access.

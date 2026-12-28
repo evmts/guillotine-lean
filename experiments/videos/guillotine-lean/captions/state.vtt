@@ -1,0 +1,57 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:05.458
+guillotine-lean runs Ethereum contracts in Lean 4, a language for checked proofs.
+
+2
+00:00:05.458 --> 00:00:08.750
+This is where it stands on 25 December 2026.
+
+3
+00:00:08.750 --> 00:00:14.083
+The project reports 66,652 state tests passing in each of four execution modes.
+
+4
+00:00:14.083 --> 00:00:18.708
+Those results come from its own containers. We did not repeat them.
+
+5
+00:00:18.708 --> 00:00:24.167
+One release raised the median warm speed from 0.116 to 0.200 of the Zig original.
+
+6
+00:00:24.167 --> 00:00:27.625
+Cold starts improved more, from 0.056 to 0.161.
+
+7
+00:00:27.625 --> 00:00:33.042
+Both missed the review's 0.25 target, and 9 of the 45 warm workloads got slower.
+
+8
+00:00:33.042 --> 00:00:38.333
+The README gives it one main purpose: a testbed for improving the Zig version.
+
+9
+00:00:38.333 --> 00:00:43.167
+Zig supplies the reference results, and all 90 benchmark runs matched.
+
+10
+00:00:43.167 --> 00:00:45.958
+No outside user is named.
+
+11
+00:00:45.958 --> 00:00:51.125
+Stars, contributors, history, users and downloads are all unavailable to us.
+
+12
+00:00:51.125 --> 00:00:56.250
+The established Rust engine, revm, has 12.2 million downloads on crates.io.
+
+13
+00:00:56.250 --> 00:01:01.125
+Closer relatives are formal models: EVMYulLean, also in Lean, and KEVM.
+
+14
+00:01:01.125 --> 00:01:05.708
+Watch for faster storage, the 0.25 target, and a first named user.
