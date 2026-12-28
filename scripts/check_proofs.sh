@@ -8,7 +8,7 @@ set -euo pipefail
 
 echo "==> [1/4] Static Lean 4 proof hygiene & unit tests"
 python3 -B scripts/check_lean_hygiene.py --stats
-python3 -B -m unittest -v scripts/test_check_lean_hygiene.py
+python3 -B -m unittest -v scripts/test_check_lean_hygiene.py scripts/test_check_lean_hygiene_syntax.py
 
 echo "==> [2/4] Kernel axiom & vacuity audit (GuillotineLint)"
 lake build GuillotineLint guillotine-lean-bench guillotine-lean-eest guillotine-lean-test

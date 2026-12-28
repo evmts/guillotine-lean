@@ -32,7 +32,7 @@ SOUNDNESS_RULES: Sequence[Tuple[str, re.Pattern[str], str]] = (
     ("admit", re.compile(r"\badmit\b"), "close the proof; `admit` is forbidden"),
     (
         "axiom",
-        re.compile(r"^\s*(?:private\s+|protected\s+)?axiom\b"),
+        re.compile(r"^\s*(?:@\[.*\]\s*)?(?:private\s+|protected\s+)?axiom\b"),
         "prove the claim instead of declaring an unproved `axiom`",
     ),
     (
@@ -63,9 +63,18 @@ SOUNDNESS_RULES: Sequence[Tuple[str, re.Pattern[str], str]] = (
 UNSCOPED_OPTION_RE = re.compile(
     r"^\s*set_option\s+(maxHeartbeats|maxRecDepth|linter\.\S+|trace\.\S+|pp\.\S+|profiler|debug\.\S+|exponentiation\.threshold)\b"
 )
-SCOPED_IN_RE = re.compile(r"\bin\s*$")
-SCOPED_BUDGET_RE = re.compile(r"^\s*set_option\s+(maxHeartbeats|maxRecDepth)\b.*\bin\s*$")
+_OPTION_VALUE = r'(?:"[^"]*"|\S+)'
+SCOPED_IN_RE = re.compile(rf"^\s*set_option\s+\S+\s+{_OPTION_VALUE}\s+in\b")
+# Also finds a budget chained behind other scoped options on the same line.
+SCOPED_BUDGET_RE = re.compile(
+    rf"^\s*(?:set_option\s+\S+\s+{_OPTION_VALUE}\s+in\s+)*"
+    rf"set_option\s+(?:maxHeartbeats|maxRecDepth)\s+{_OPTION_VALUE}\s+in\b"
+)
 STRAY_HASH_RE = re.compile(r"^\s*#(?:check|check_failure|print|eval|reduce|whnf)\b")
+RAW_STRING_START_RE = re.compile(r'r(#*)"')
+CHAR_LITERAL_RE = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[^\n])|[^\\'\n])'")
+# Words are consumed whole so the prime in `h'` never starts a character literal.
+IDENT_RE = re.compile(r"\w[\w'!?]*")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -77,7 +86,7 @@ class Finding:
 
 
 def strip_lean_comments_and_strings(text: str) -> str:
-    """Strip nested `/- ... -/` block comments, `--` line comments, and strings while keeping newlines."""
+    """Strip nested block comments, line comments, strings, raw strings and character literals while keeping newlines."""
     out: List[str] = []
     i = 0
     n = len(text)
@@ -101,6 +110,18 @@ def strip_lean_comments_and_strings(text: str) -> str:
         elif depth > 0:
             out.append("\n" if c == "\n" else " ")
             i += 1
+        elif m := RAW_STRING_START_RE.match(text, i):
+            close = '"' + m.group(1)
+            end = text.find(close, m.end())
+            end = n if end == -1 else end + len(close)
+            out.append(re.sub(r"[^\n]", " ", text[i:end]))
+            i = end
+        elif m := CHAR_LITERAL_RE.match(text, i):
+            out.append(" " * len(m.group()))
+            i = m.end()
+        elif m := IDENT_RE.match(text, i):
+            out.append(m.group())
+            i = m.end()
         elif c == '"':
             out.append('"')
             i += 1
